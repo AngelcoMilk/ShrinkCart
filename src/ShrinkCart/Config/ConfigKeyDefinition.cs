@@ -71,7 +71,8 @@ namespace ShrinkCart.Config
             string text = english ? EnglishDescription : ChineseDescription;
             if (ValueType == typeof(float) && Minimum.HasValue && Maximum.HasValue)
             {
-                return new ConfigDescription(text, new AcceptableValueRange<float>(Minimum.Value, Maximum.Value));
+                // 与 ModConfig 保存时的两位小数精度一致，避免滑条根据当前值推断步长。
+                return new ConfigDescription(text, new AcceptableValueRange<float>(Minimum.Value, Maximum.Value), "REPOConfigStep=0.01");
             }
 
             return new ConfigDescription(text);

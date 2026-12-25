@@ -8,8 +8,9 @@
 1. 安装 .NET SDK 10：`winget install Microsoft.DotNet.SDK.10`。仓库根目录的 `global.json` 锁定 SDK 主版本，允许自动使用更新的功能版本。
 2. 准备 r2modman 开发 profile，建议与日常游玩的 profile 分开，只装最小依赖集。需要安装：
    - `BepInEx-BepInExPack` 5.4.2305
-   - `Vippy-ScalerCore` ≥ 1.1.1
-   - `REPOModding-REPOConfig` ≥ 1.2.7（会同时装上 `REPOModding-MenuLib`）
+   - `Vippy-ScalerCore` ≥ 1.1.2
+   - `REPOModding-REPOConfig` ≥ 1.4.0
+   - `REPOModding-MenuLib` ≥ 2.7.0
 3. 复制 `ShrinkCart.local.props.example` 为 `ShrinkCart.local.props`（已被 git 忽略），填写本机路径：
    - `REPOGameDir`：游戏目录，例如 `D:\SteamLibrary\steamapps\common\REPO`
    - `R2ProfileDir`：开发 profile 目录，例如 `%APPDATA%\r2modmanPlus-local\REPO\profiles\<名称>`
@@ -37,7 +38,7 @@ Directory.Build.props            公共 MSBuild 设置；导入本机 ShrinkCart
 global.json / NuGet.Config       SDK 版本；nuget.org + BepInEx NuGet 源
 build.ps1                        构建编排（ASCII only）
 src/ShrinkCart/                  mod 本体（netstandard2.1），分层见 ARCHITECTURE.md §4
-tests/ShrinkCart.Tests/          单元测试（net472，以源码链接方式编入 Domain/Config）
+tests/ShrinkCart.Tests/          单元和运行路径测试（net472，链接生产源码，使用游戏与 ScalerCore 测试替身）
 tests/fixtures/config/           历史版本 cfg 样本（配置迁移测试）
 tools/ShrinkCart.BuildTools/     构建期工具：validate / docs / doctor
 tools/*.ps1                      分析工具安装、profile 只读盘点
@@ -75,7 +76,7 @@ docs/                            架构、接口、维护文档与开发规范
 
 ### 3.1 `validate` 检查什么
 
-所有检查都从编译产物和原版（未 publicize 的）`Assembly-CSharp` 推导，没有手写清单：
+游戏侧检查从编译产物和原版（未 publicize 的）`Assembly-CSharp` 推导。面向第三方的公开接口另有一份人工评审的兼容清单。
 
 1. **Harmony**
    - patch 类都位于 `ShrinkCart.Patches`，并带 `[PatchFeature]`（含 Frequency 和 Side）；
@@ -85,12 +86,20 @@ docs/                            架构、接口、维护文档与开发规范
    - 对原版非公开成员的 IL 引用只出现在 `GameAccess` 中；
    - `[GameMember]` 声明与 IL 引用完全一致，字段类型一致；
    - 每个访问方法都标记 `NoInlining`。
-3. **分层**：依赖只向下；Domain 只用 BCL；Config 不接触 Unity、游戏和 ScalerCore；只有网关调用 `ScaleManager`。
+3. **分层**：依赖只向下；Domain 只用 BCL；Config 不接触 Unity、游戏和 ScalerCore；只有网关调用 `ScaleManager`，所有路径均禁止调用 `Force*`。
 4. **依赖**：`package/manifest.json` 声明的每个依赖都在 profile 中安装、启用，且版本不低于声明版本；ScalerCore 的编译引用来自该 profile。
 5. **版本**：csproj 的 `<Version>`、`manifest.json` 的 `version_number`、CHANGELOG 顶部标题、DLL 中 `[BepInPlugin]` 的版本四者一致；插件 GUID 仍为 `AngelcoMilk.ShrinkCart`。
 6. **打包素材**：manifest 字段合法，`icon.png` 为 256×256 PNG，README 和 CHANGELOG 是合法 UTF-8，`package/README.md` 与根目录 `README.md` 内容一致。
 7. **ZIP**（传入 `--zip` 时）：根目录恰好是 `manifest.json`、`README.md`、`icon.png`、`CHANGELOG.md`、`ShrinkCart.dll` 五个文件，且与源文件、编译产物逐字节一致。
 8. **生成文档**：`docs/INTERFACES.md` 的 hooks 与 game-members 块与编译产物一致。config-schema 与 config-migrations 块由单元测试检查。
+9. **公开接口**　`PublicApiChecker` 将实际 DLL 的公开类型、方法签名、属性、参数名和枚举数值与 [PublicApi.v1.txt](../tools/ShrinkCart.BuildTools/PublicApi.v1.txt) 对照。生成文档不会改写清单。
+
+### 3.2 维护 v1
+
+1. 原生物品先按游戏事实识别。新需求优先尝试查询、订阅或在改造完成后通知。保持插件单 DLL，避免按模组名称分支。
+2. v1.x 需要保留已有签名、委托形状、参数顺序、枚举编号和语义。新增功能经评审后再改清单与 `MinorVersion`。给旧方法直接添加可选参数也会破坏已编译的调用。确需不兼容版本时单独提供入口并保留 v1。
+3. 执行运行时测试，检查同根通知合并、容量不足、持续乱序、分类失败、退订、晚订阅、回调异常、切关与主机交接。签名通过不能替代行为验证。
+4. 用实际构建的 DLL 编译[软依赖示例](INTERFACES.md#bepinex-可选接入示例)，保留一份编译后的调用方供后续版本复测。分别在无 ShrinkCart、0.3.2、v1 和不支持的接口主版本下验证。只有 v1 应进入功能方法。依赖升级时用同一份调用方复测最低和目标 ScalerCore 版本。
 
 ## 4. 游戏更新流程
 
@@ -117,13 +126,15 @@ docs/                            架构、接口、维护文档与开发规范
    - `ApplyIfNotScaled` 是否仍同步调用 `DispatchShrink`；
    - `DispatchShrink` 是否仍先判定主机、并且是 `AllowDeadHeads` 的唯一读取者；
    - `DispatchExpand` 是否仍不读取 `AllowDeadHeads`；
-   - `Factor` 是否仍只在 `≤ 0` 时被替换；
+   - `Factor` 是否仍只在 `≤ 0` 时被替换。
+   - `GetController` 是否会重定向旧目标，`ObjectRespawned` 是否仍提供旧对象和新对象。
+   - `Apply` 在相同倍率下是否仍触发恢复，`UpdateOptions` 是否会拒绝外部锁，`Restore` 成功时 `IsScaled` 是否同步清零。
    - `NativeSync` 是否仍只由 `NativeRespawn.Decide` 读取，派发时读到 `false` 是否仍会清除延迟重生标记；
    - 原生重生的默认值是否已改为开启（`RespawnRules.NativeSyncDefault`）。
 
    任何一条变化，都要重新评估 `ScalerCoreGateway` 的临时开关与所有权核对。
-4. 游戏内重点测试：物品缩小和恢复、死亡头颅、玩家循环（受伤恢复）、代币箱。
-5. 如果需要提高最低版本，同时修改 `package/manifest.json` 的依赖、README 的安装说明和 CHANGELOG。
+4. 游戏内重点测试物品缩小和恢复、死亡头颅、玩家循环（受伤恢复）、代币箱。用最低支持版本和拟升级版本分别验证重量开关、外部改重后恢复、锁定球释放，以及重复触发的控制器查找。
+5. 提高最低版本时，同步更新 `package/manifest.json` 与 `Plugin.cs` 的 `BepInDependency`，再更新两份 README、CHANGELOG 和开发文档。用旧版运行 `doctor` 确认依赖检查能拒绝它，再用新版本重建并校验。
 
 **REPOConfig**：确认 `HideFromREPOConfig` 标签仍被识别（schema 版本条目不应出现在界面中），滑条范围和两位小数显示正常。
 
@@ -141,6 +152,8 @@ docs/                            架构、接口、维护文档与开发规范
 
 ## 7. 游戏内测试矩阵
 
+`tests/ShrinkCart.Tests/Runtime` 链接实际的观察、分类、功能、网关和接口代码。游戏对象、时间和 ScalerCore 控制器使用测试替身，可以模拟拒绝、异常、静默跳过和 ID 复用。以下游戏内测试需另外记录实际结果，尤其是联机同步、物理重量和抓取手感。
+
 **测试环境**
 
 | 编号 | 环境 |
@@ -154,6 +167,19 @@ docs/                            架构、接口、维护文档与开发规范
 | 场景 | 期望 | 环境 |
 |---|---|---|
 | 各类贵重物进车、离车 | 进车缩小；离车后约 0.5–1 秒恢复（与 0.2.52 相同）；各分类倍率正确 | E1 E2 E3 |
+| 同一扇门在入车前后动态转为贵重物，分别单装 RecycleDoors 和加装 ReppoCompat | 使用最终体型，价格、耐久和破碎规则保持原模组行为。检查旧版首领球补丁的跳过提示 | E1 E2 |
+| 普通球、Behemoths 锁定球、其他模组限时缩放的球进出车 | 普通球沿用分类与重量配置，外部会话的倍率、锁、剩余时间和质量不被覆盖 | E1 E2 |
+| 切换重量开关后重新进车，抓起、碰撞和离车 | 与同配置基线比较尺寸、刚体质量、抓取手感及恢复，客户端观察同步结果 | E1 E2 E3 |
+| 只读查询、同根重复通知、后台线程和客户端调用 | 不建立新观测，通知合并，非法调用返回原因，通知本身不派发缩放或伤害 | E1 E2 |
+| 用 `TrySubscribePresence` 预先注册，让普通物品、回收门和锁定的首领球进车，防抖期间换车，再取出 | 仅单机或主机收到一次进车和一次离车。连续触发、转为贵重物、换车和恢复重试都不重复通知。外部锁和倒计时不变 | E1 E2 |
+| 只订阅并关闭各车内玩法，随后给物品新增装备或乘坐组件，再启用缩放 | 仅监听期间新根无分类读取，进出车不产生缩放。再次启用时首次有效信号就保护装备和乘客 | E1 E2 |
+| 每次原版扫描前通知一次，中间保留正常更新帧。另测连续变更同根、批量超出容量、取消触发和更换刚体 | 持续通知后仍能按真实信号处理。不沿用失效的装备或敌人身份，不跳过防套车，不向新刚体写入旧操作。检查每批重读次数及恢复 | E1 E2 |
+| 拦截原版进车、换关、失去主机权限、销毁物品，回调中退订或抛错 | 无虚假进出车通知。换关保留订阅，旧物体事件不跨关。回调失败不影响其他订阅者和物品恢复 | E1 E2 |
+| 在物品恢复回调中触发原车和另一辆车的扫描，随后正常取出物品 | 同车嵌套只核算一次缺席，不同车独立核算。留在车内的物品没有离车通知，取出的物品按配置防抖恢复 | E1 E2 |
+| 在原版扫描前将物品改为载具并通知，另测队列已满时的转型和转回 | 防套车按实际标记核算数量和总价，不残留价格，不把通知当作缩放或伤害授权 | E1 E2 |
+| 在缩小后调整恢复速度，再让一次恢复被拒绝。另测外部修改单个缩放选项 | 本模组的恢复速度调整不影响重试。外部选项改变后放弃旧记录。升级 ScalerCore 时对照 `ScaleOptions` 字段及测试替身 | E1 E2 |
+| 同一批物品依次在无订阅、已订阅和全部退订下运行，用 Profiler 比较稳定帧 | 对照组件查询次数、GC 分配、触发器和 Update 耗时，以及实际抓取手感。退订后不再跟踪事件，无额外全场查找 | E1 E2 |
+| 外部重生或替换刚体，切换主机、晚加入、卸载 | 不把旧记录写到新对象，旧主机停止操作，检查客户端实际表现及事件解绑 | E2 E3 |
 | 车离所有玩家超过 12 m | 车内物品保持缩小，不被误恢复 | E1 E2 |
 | 从车里拿出可装备物品并装备 | 装备前恢复原尺寸 | E1 E2 |
 | 关闭「防止碰撞弹回原尺寸」后，把车内贵重物撞到掉价 | ScalerCore 让它弹回原尺寸；冷却结束后如果仍在车内，会再次缩小 | E1 |
@@ -162,7 +188,7 @@ docs/                            架构、接口、维护文档与开发规范
 | 车、小推车、C.A.R.T. Cannon / Laser 放进另一辆车 | 不缩小；不计入数量和总价；关闭「阻止车类物品计入车内」后按原版计入 | E1 E2 |
 | 敌人进车 → 死亡 → 重生后再次进车 | 两次都被秒杀 | E1 E2 |
 | 站在车中心 | 循环：缩小 → 原样 → 增大 → 原样；短暂跳起不打断；受伤后恢复，循环照常推进 | E1 E2 |
-| 开启死亡头颅功能：头颅进车、离车、进入提取点、复活 | 缩小；以及离车、进入提取点、复活前恢复；调试日志显示 AllowDeadHeads 已还原 | E1 E2 |
+| 开启死亡头颅功能：头颅进车、离车、进入提取点、复活 | 缩小；以及离车、进入提取点、复活前恢复；确认 AllowDeadHeads 已还原 | E1 E2 |
 | 骑雪地摩托或高尔夫球车进车，下车；抓车内已缩小的同类贵重物；拿出车恢复后再骑 | 有人坐着时不缩小；下车约 1.5 秒后缩小；缩小时和恢复动画中上不了座，能正常拖动；恢复后能骑，车身模型比例正常 | E1 E2 |
 | 主机打开 ScalerCore 的 `Native scale respawn`，贵重物滚进车、抓着放进车、拿出车 | 日志没有这些物品的 `[SC] native respawn`；离车正常恢复，没有物品一直保持缩小 | E2 E3 |
 | 换关 | 所有缩放恢复，新关卡正常工作 | E1 E2 |
@@ -174,7 +200,7 @@ docs/                            架构、接口、维护文档与开发规范
 
 冒烟项（任何发布都要跑）：
 
-- 启动日志有 `ShrinkCart <版本> loaded: patches 7/7, missing game members 0 … All features available.`
+- 启动日志有 `ShrinkCart <版本> loaded: patches 9/9, missing game members 0 … All features available.`
 - 单机中物品进车缩小、离车恢复；
 - 换关正常。
 

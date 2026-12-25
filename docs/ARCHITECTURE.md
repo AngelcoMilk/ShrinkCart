@@ -11,7 +11,7 @@
 - 可选的附加玩法：玩家站车循环缩放、死亡头颅进车缩小、敌人进车秒杀、车类物品不计入车内（车套车拦截）。
 - 联机时只由主机做决策，缩放结果由 ScalerCore 同步。
 - 可验证：游戏或依赖更新导致的断裂，要在构建期或启动时被发现，并且只影响对应功能。
-- 热路径开销与车内物品数量基本无关。
+- 单次稳定进车信号只做常数次查找。扫描完成后按车处理，动态分类不新增场景遍历。
 
 **非目标**
 
@@ -23,11 +23,12 @@
 
 | 组件 | 版本 | 说明 |
 |---|---|---|
-| R.E.P.O. | v0.5.0（Unity 6000.3，Mono） | 编译时引用本机游戏的 `Assembly-CSharp.dll`（publicize 后的副本只在 `obj/`） |
+| R.E.P.O. | v0.5.4（Unity 6000.3，Mono） | 编译时引用本机游戏的 `Assembly-CSharp.dll`（publicize 后的副本只在 `obj/`） |
 | BepInEx | 5.4.23（BepInExPack 5.4.2305） | 插件入口、配置文件、日志 |
 | HarmonyX | 2.9 | 运行时补丁（由 BepInEx 提供） |
-| ScalerCore | ≥ 1.1.1 | 全部缩放行为与联机同步；行为契约见 [INTERFACES.md §3](INTERFACES.md#3-scalercore-契约) |
-| REPOConfig | ≥ 1.2.7（`REPOModding-REPOConfig`） | 游戏内配置界面；ShrinkCart 不调用它的 API，只遵守它的显示约定 |
+| ScalerCore | ≥ 1.1.2 | 全部缩放行为与联机同步，行为契约见 [INTERFACES.md §3](INTERFACES.md#3-scalercore-契约) |
+| REPOConfig | ≥ 1.4.0（`REPOModding-REPOConfig`） | 游戏内配置界面；ShrinkCart 不调用它的 API，只遵守它的显示约定 |
+| MenuLib | ≥ 2.7.0（`REPOModding-MenuLib`） | 安装清单直接声明，REPOConfig 负责运行时依赖检查 |
 | 构建 | .NET SDK 10，目标 `netstandard2.1` | 单元测试 `net472`，构建工具 `net10.0` |
 
 ## 3. 网络模型
@@ -48,7 +49,7 @@ flowchart LR
     end
 ```
 
-- **决策只在主机执行**：`Authority` 用 `SemiFunc.IsMasterClientOrSingleplayer()` 判定。判定抛出异常时按"非主机"处理（fail-closed）。所有主机侧功能在客户端上都不会激活。
+- **决策只在主机执行**。先用 `SemiFunc.IsMasterClientOrSingleplayer()` 核验主机，联机再核对 Photon 房间实例和本地玩家编号。轮询抛错时暂停玩法、恢复和通知，保留原任期记录。确认失权、换房或本地玩家编号变化后，旧任期结束，即使本机又是主机也要重新激活。
 - **状态只通过同步通道改变**：
   - 缩放由 ScalerCore 在主机派发，再通过它自己的 RPC 同步；
   - 秒杀调用游戏自己的 `EnemyHealth.Hurt`；
@@ -68,10 +69,10 @@ flowchart LR
 ```mermaid
 flowchart TD
     Patches["Patches<br/>Harmony patch 类，只转发"] --> Bootstrap
-    Bootstrap["Bootstrap（含根命名空间 Plugin）<br/>Plugin · PatchInstaller · ShrinkCartRuntime"] --> Features
-    Features["Features<br/>ItemShrink · CartNestingGuard · EnemyCrush · DeadHeadShrink · PlayerScaling · CartObservationRouter"] --> Scaling
+    Bootstrap["Bootstrap 与根命名空间<br/>Plugin · ShrinkCartApi · PatchInstaller · ShrinkCartRuntime"] --> Features
+    Features["Features<br/>ItemShrink · CartNestingGuard · EnemyCrush · DeadHeadShrink · PlayerScaling · CartObservationRouter · CartPresenceObserver"] --> Scaling
     Scaling["Scaling<br/>ScalerCoreGateway · ScaleOwnership · ScaleOptionsFactory · ValuableBoxSupport"] --> Game
-    Game["Game<br/>GameAccess · GameAccessSelfCheck · CartRegistry · ObjectClassifier · 检测器"] --> Config
+    Game["Game<br/>GameAccess · GameAccessSelfCheck · CartRegistry · ObjectClassifier · InvalidationQueue · 检测器"] --> Config
     Config["Config<br/>ConfigSchema · LocalizedConfigBinder · RawConfigAccess · ConfigMigrator · ModConfig"] --> Core
     Core["Core<br/>ModLifecycle · IFeature · FeatureAvailability · Authority · ModLog · DebugCounters"] --> Domain
     Domain["Domain（纯逻辑）<br/>PresenceTracker · ScanCadence · PlayerCycle · RetryCooldown · ObjectNames · MathUtil"]
@@ -84,7 +85,8 @@ flowchart TD
 | 依赖只指向同层或更低层；新增命名空间必须先登记层次 | `BuildTools validate`（`LayerRules`） |
 | Domain 只使用 BCL | `BuildTools validate`；单元测试以源码链接方式编入 Domain |
 | Config 只使用 BCL 与 BepInEx | `BuildTools validate`；单元测试以源码链接方式编入 Config |
-| 只有 `ScalerCoreGateway` 调用 `ScaleManager` | `BuildTools validate` |
+| 只有 `ScalerCoreGateway` 调用 `ScaleManager`，禁止调用其 `Force*` 成员 | `BuildTools validate` |
+| v1 的公开签名、只读快照与枚举数值保持兼容 | `BuildTools validate` 对照 [公开成员清单](../tools/ShrinkCart.BuildTools/PublicApi.v1.txt)，行为由运行时测试覆盖 |
 | 对游戏非公开成员的访问只在 `GameAccess` 中，且与 `[GameMember]` 声明一致 | `BuildTools validate` + 启动自检 |
 | 每个 patch 类位于 `ShrinkCart.Patches`，带 `[PatchFeature]`，目标唯一且参数可注入 | `BuildTools validate` |
 | 不对 `UnityEngine.Object` 使用 `?.` / `??` / `is null` | Microsoft.Unity.Analyzers（UNT0007/0008/0029 为编译错误） |
@@ -139,7 +141,7 @@ flowchart TD
 
 `ModLifecycle` 是唯一的生命周期编排者。每帧（`Plugin.Update`）执行：
 
-1. `Authority.Poll`：主机判定，结果缓存 0.25 秒（按 unscaled time 计）。刚获得主机权限时补登记场上现有的车。
+1. `Authority.Poll` 按未缩放时间每 0.25 秒核验主机。首次异常在下一帧复核，持续异常沿用原间隔。获得权限时补登记现有车辆。写入和派发前还须即时核验，公开查询只读当前权限。
 2. 对每个功能计算：
 
    ```text
@@ -148,8 +150,8 @@ flowchart TD
 
 3. desired 由假变真时调用 `Activate`，由真变假时调用 `Deactivate(reason)`，reason 见下表。
 4. 对已激活的功能调用 `Tick(now)`。节奏由功能自己决定，例如物品维护按 `ScanCadence`，玩家检测按「玩家检测间隔」。
-
-此外，`ShrinkCartRuntime` 每秒清理一次已销毁的车（`CartRegistry.Prune`，并发出 `CartRemoved` 事件）；开启调试日志时，每 10 秒输出一次热路径计数。
+5. 功能启停时才更新路由开关。主机重试到期的恢复操作，并处理进入本批时已入队的变化。失去权限时清空队列、待恢复记录和分类缓存。
+6. `ShrinkCartRuntime` 每秒清理一次已销毁的车（`CartRegistry.Prune`，并发出 `CartRemoved` 事件）。开启调试日志时，每 10 秒输出一次热路径计数。若有订阅者，最后派发进出车通知。
 
 | 功能 | 自己的配置开关 | 依赖 |
 |---|---|---|
@@ -158,7 +160,9 @@ flowchart TD
 | EnemyCrush | 敌人进车秒杀 | Core, CartObservation |
 | DeadHeadShrink | 启用购物车缩小 && 启用死亡头颅进车缩小 | Core, CartObservation |
 | PlayerScaling | 启用购物车缩小 && 启用玩家缩放 | Core, CartObservation |
-| ValuableBoxSupport | 不是 `IFeature`：所有端运行，不受总开关和主机权限控制，只在自身可用时工作 | 无 |
+| ValuableBoxSupport | 所有端挂载箱子控制器，独立于主机功能开关 | 无 |
+| DynamicValuables | 贵重物启动时通知主机刷新 | Core, CartObservation |
+| ObjectRetirement | 物理根销毁时清理同一实例的本地记录 | Core, CartObservation |
 
 `ValuableBoxSupport` 不受总开关控制，因为它自己不缩放任何东西，只让 ScalerCore 能处理代币箱。
 
@@ -178,22 +182,19 @@ flowchart TD
 **trigger 在场信号**：`PhysGrabInCart.Add(PhysGrabObject)`
 
 - 调用来源是车内 trigger 的 `OnTriggerStay`。原版只在主机上调用，频率为每个物理帧 × 每个未休眠的物体。
-- **Prefix**：车套车拦截已激活、且物体属于车类时返回 `false`（跳过原版 `Add`），并用 `__state = true` 告诉 Postfix。Prefix 不修改任何列表。
-- **Postfix**：
-  1. `__state` 为真时直接返回；
-  2. 没有任何车内功能激活时直接返回；
-  3. 已跟踪的物体只刷新在场信号，一次字典查找后返回（快路径）；
-  4. 新物体按分类缓存分发：敌人交给 EnemyCrush，可缩小物品交给 ItemShrink。死亡头颅只按原版扫描结果处理。
+- Prefix 在车套车拦截生效时读取物体记录，通过 `__state` 复用。只拦截车类，不改列表。
+- Postfix 检查 `__runOriginal`。被任何前置补丁取消的调用都不构成进车信号。没有车内功能激活且没有可用的事件订阅时直接返回。
+- 正常调用在物理根和刚体引用一致时复用记录。已跟踪物品通常只刷新在场信号。有待确认的变化时先核对自有记录，再按新的合法分类处理。死亡头颅只按原版扫描结果缩小。
 
 **原版扫描完成**：`PhysGrabCart.ObjectsInCart()`
 
 - 这个方法每帧都会被调用。但原版只有在 12 m 内有玩家、并且 `objectInCartCheckTimer ≤ 0` 时，才真正扫描一次，扫描后把计时器重置为 0.5 秒。
-- **Prefix**：记录 `__state = 计时器 ≤ 0`（且有车内功能激活）。
-- **Postfix**：只有 `__state` 为真、并且计时器已经变为 `> 0` 时才处理，也就是原版刚完成一次真实扫描。处理顺序：
-  1. 车套车清理：从 `itemsInCart` 移除车类物体，并按差值修正数量、总价和价格屏；
-  2. `BeginScan`；
-  3. 逐个处理扫描结果：已跟踪的物体标记在场，新物体按分类分发；
-  4. `EndScan`。
+- **Prefix**：有车内功能激活或可用的事件订阅时，记录 `__state = 计时器 ≤ 0`。
+- **Postfix**：只有 `__runOriginal` 和 `__state` 均为真、并且计时器已经变为 `> 0` 时才处理，也就是原版刚完成一次真实扫描。处理顺序：
+  1. 开启防套车时，先复核到期的分类，再从 `itemsInCart` 移除车类物体，按差值修正数量、总价和价格屏。
+  2. `BeginScan` 只给当前车已有的记录标记这一轮扫描。
+  3. 逐个核对本车实际扫描到的物品。缺少可复用的记录时补做分类检查，再分发在场信号。
+  4. `EndScan` 只处理该车在本轮未见的记录。缩放回调中嵌套的另一辆车的扫描使用独立标记。同车嵌套则合并已见物品，等最外层结束才判定缺席。
 
 **离车判定**（`PresenceTracker`，纯逻辑）：
 
@@ -240,7 +241,7 @@ sequenceDiagram
   - 分类启用；
   - 物体未 dead、未被装备、没有玩家坐在上面（雪地摩托等可乘坐的贵重物）、不是 kinematic；
   - 不在重缩冷却中；
-  - 没有被其他来源缩放。
+  - 当前物体没有其他来源的活动缩放，首领球也遵守这条规则。
 - 通过检查后缩小，并开始跟踪。代币箱需要先确认 `ScaleController` 已就绪。
 - 离车满防抖时间：每帧用 `HasDue` 判断，到期即恢复（见 §7.2）。
 - 周期检查（按「性能」分组的间隔）依次处理：
@@ -250,19 +251,21 @@ sequenceDiagram
   - 可乘坐的贵重物：续期禁止乘坐。
 - 可乘坐的贵重物（`SemiMounting`）：本地玩家乘坐时模型可能脱离根节点（`meshFollowCamera`），下车归位时按世界尺寸换算，这期间根节点尺寸一变，模型比例就会永久错乱，而且发生在骑手那台机器上，主机修不了。所以：
   - 有人坐着不缩小，下车后等 1.5 秒模型归位再缩小；
-  - 缩小期间和恢复动画期间，主机用 `OverrideDisableMounting` 禁止上座，要骑得先拿出车。只有主机能分配座位，所以只在主机设置。
+  - 缩小、等待恢复重试和恢复动画期间，主机用 `OverrideDisableMounting` 禁止上座，要骑得先拿出车。只有主机能分配座位，所以只在主机设置。
 
 **CartNestingGuard（车类物品拦截）**
 
 - 车类物体不进入另一辆车的车内列表，也不计入数量和总价，由 `PhysGrabInCart.Add` 的 Prefix 拦截。
 - 车类包括：购物车、小推车、载具、C.A.R.T. Cannon / Laser，以及 itemType 为 cart / vehicle / pocket_cart 的物体。
-- 原版扫描结果会再清理一遍：只按差值修正 `itemsInCartCount` 和 `haulCurrent`。金额按原版的 `(int)dollarValueCurrent` 计算，然后刷新价格屏。
+- 分类等待重读或队列已满时，进车前置单独核对车类标记。连续通知仍合并为一个队列槽。新通知会撤销前一次防套车判断，即使同批内已经进过车。只有实际执行完的进车才能在没有新变化时复用放行结果，被其他补丁取消的前置检查不算确认。真实扫描计价前按最新标记再核对。这里不会消费提前重读额度，也不能批准缩放或伤害。
+- 原版扫描完成后，先复核本轮到期的分类变化，再清理车类并按差值修正 `itemsInCartCount` 和 `haulCurrent`。金额按原版的 `(int)dollarValueCurrent` 计算，然后刷新价格屏。若读取某件物品的价格抛出异常，保留原版对该项的统计，继续核算其他物品。
+- 若本次未删项，路由复用清理时查到的记录，逐件核对根和刚体，用后清空引用。删项或根不匹配时按实际列表重查。
 
 **EnemyCrush（敌人进车秒杀）**
 
-- 敌人（或敌人刚体）进车时调用 `EnemyHealth.Hurt`，伤害量大于当前血量。
-- 敌人死亡后，游戏会复用同一实例让它重生（`OnSpawn` 重置血量和 `dead`）。所以这里只用 1 秒的重试冷却，防止同一次死亡过程中重复造成伤害；重生后再次进车照样会被秒杀。
-- 调用前先检查 `dead` 和 `healthCurrent`。
+- 敌人（或敌人刚体）进车时调用 `EnemyHealth.Hurt`。伤害取当前血量和基础血量的较大者加一，上限为 `int.MaxValue`。伤害处理抛出异常时也保留本次冷却。
+- 敌人死亡后，游戏可复用同一实例重生（`OnSpawn` 重置血量和 `dead`）。未确认死亡的伤害请求按敌人 ID 和生命组件引用冷却 1 秒。确认死亡后依靠死亡标记防止重复命中，重生后再次进车即可触发，不按怪物类型限次。
+- 调用前先检查 `dead`、`healthCurrent` 和主机权限。调试日志只在 `dead` 已确认时报告死亡，保留游戏和外部伤害保护。
 
 **DeadHeadShrink（死亡头颅）**
 
@@ -271,7 +274,7 @@ sequenceDiagram
   - 离车满防抖时间；
   - 进入提取点或卡车；
   - 不再处于触发状态；
-  - 复活前（`PlayerDeathHead.Revive` 的 Prefix）。
+  - 复活前（`PlayerDeathHead.Revive` 的 Prefix）。即使头颅功能或总开关已关闭，也会在核对物理身份、主机和控制器后重试该头颅尚未完成的恢复。
 - 缩小时临时打开 ScalerCore 的 `AllowDeadHeads`，调用结束后立即还原，见 §8。
 
 **PlayerScaling（玩家站车循环）**
@@ -300,41 +303,63 @@ stateDiagram-v2
 
 ## 8. 缩放所有权与 ScalerCore 网关
 
-- `ScalerCoreGateway` 是唯一调用 `ScaleManager` 的地方。所有调用都在 `try/catch` 中，同一类问题只警告一次。
-- **所有权**：`TryApply` 成功后，由 `ScaleOwnership` 记录（目标实例 ID、种类、倍率）。
-- **只恢复自己的缩放**：`Restore` 的步骤：
-  1. 要求存在所有权记录；
-  2. 释放记录；
-  3. 核对目标仍然处于缩放状态，且 `CurrentOptions.Factor` 与记录一致；
-  4. 以上都满足才恢复，否则返回 `NotOwned` 且不做任何操作。
+### 8.1 记录与确认
 
-  因为 ScalerCore 只在 `Factor ≤ 0` 时替换倍率，所以倍率不一致就说明缩放已被其他来源替换（例如缩小枪）。0.2.x 用"缩放参数长得像 ShrinkCart"来认领别人的缩放，这种做法已删除。
-- **外部解除**：`IsOurs(target)` 返回 `false` 时，说明 ScalerCore 已自行恢复或被其他来源接管。功能只放弃跟踪，不去恢复：物品进入重缩冷却，玩家推进循环。
-- **全局开关**：ScalerCore 的 `AllowDeadHeads` 是全局静态开关，ShrinkCart 只在缩小头颅的那一次 `ApplyIfNotScaled` 调用期间把它设为 `true`，并在 `finally` 中还原。这个做法依赖 [INTERFACES.md §3.3](INTERFACES.md#33-shrinkcart-依赖的-scalercore-行为) 中核实过的同步调用语义。
-- **原生重生**：ScalerCore 1.1 的 `NativeSync`（实验开关，默认关闭）会销毁目标并生成新物体，新物体的实例 ID 不同，ShrinkCart 的所有权和离车跟踪都会失效。所以网关施加和恢复缩放时都临时关闭这个开关，并在 `finally` 中还原，ShrinkCart 的缩放全程走 RPC。代价是没装 ScalerCore 的玩家看不到这些缩放，这也是上游对车内物品的处理方式。
-- **恢复方式**：物品和代币箱用 `UpdateOptions` + `Restore`；玩家和死亡头颅用 `ForceUpdateOptions` + `ForceRestore`（沿用 0.2.x 的实测选择）。
+`ScalerCoreGateway` 统一调用 `ScaleManager`。只有未缩放、控制器属于目标本体、当前仍为主机时才可调用 `ApplyIfNotScaled`。调用成功后还要确认同一控制器已经缩放，且选项与请求一致，才创建 `OwnedScale`。车内物品、代币箱和头颅逐项核对两个受测核心版本提供的 `ScaleOptions`，玩家沿用原来的核对范围。升级核心时需要同步检查新增字段和测试替身。
+
+目标的 Unity ID 只负责查表。实际写入还要核对登记记录、目标引用、控制器和本次观测的物理根与刚体。未登记的活动缩放一律交由外部控制者管理，包括未上锁的缩放枪效果和被锁定的首领球。参数变化和 `RejectExternalApply` 可以否决本地记录。ScalerCore 1.1.1 和 1.1.2 没有会话唯一标识，因此无法识别两次核对之间在同一控制器上使用相同参数完成的瞬间替换。
+
+网关发现同根控制器已有活动缩放时，把它交给物品功能作跳过提示。重复触发只看提示是否仍活动，解除或销毁后下次触发立即重查。真实扫描与刷新后的角色复核会绕过提示。该提示不能授权施加、恢复或修改选项，物体退役、停用和换关都会清理它。
+
+### 8.2 恢复和失效
+
+1. 离车、装备、复活或关闭功能时，移除对应的在场跟踪。网关继续持有待核验的缩放记录。
+2. 仍持有控制权时，基于当前选项更新恢复速度、闪光和震动。`UpdateOptions` 成功后，车内物体只记录本次请求写入的选项，再核对控制器与主机权限后调用 `Restore`。这样，玩家修改恢复速度不会打断恢复重试，回调中第三方的改写也不会被当前记录认领。确认同一控制器退出活动缩放后释放记录。
+3. 读取失败、调用被拒绝或恢复静默跳过时，保留仍匹配的记录。按 0.25、0.5、1、2 秒的间隔退避，后续每 2 秒重试。可乘坐物品的上座保护覆盖等待与恢复动画。功能开关关闭后，主机仍可完成已请求的恢复。
+4. 离车恢复派发期间或失败后，合格的真实回车信号可沿用同根、同控制器、同选项的缩放。即使进车发生在 `UpdateOptions` 的同步回调内，旧写入和重试也会随旧记录失效。头颅还须由真实扫描确认同一头颅。复活时重新确认物理根实际关联的头颅，允许组件已替换。复活和功能停用的恢复不可撤销。回车恰逢分类待重读时，可使用本批剩余的普通提前复核名额。名额不足时最多额外等待一次扫描窗口（0.55 秒），没有新信号则继续恢复。
+5. 外部接管、对象销毁或物理根替换时只丢弃旧记录。收到 `ObjectRespawned` 时立即清理旧目标，防止 ScalerCore 把旧操作重定向到新物体。失去权限后清空本地主机记录。切关和卸载时先复核暂停中的原任期，权限确认后尽力恢复，待办不带入下一关。
+
+网关在缩放、调整倍率和恢复时临时关闭 `NativeSync`，只有缩小死亡头颅时临时打开 `AllowDeadHeads`，均在 `finally` 中还原。质量、抓取、动画、碰撞和 RPC 交给 ScalerCore。详见 [ScalerCore 行为契约](INTERFACES.md#33-shrinkcart-依赖的-scalercore-行为)。
+
+### 8.3 动态物品与公开接口
+
+`ObjectClassifier` 只在购物车观察到物品时创建记录。每次新的物理根观测获得独立的 `TrackingId`，用于在场判断和重缩冷却。销毁、重生或刚体替换会使旧记录失效。同一 Unity ID 上的新物体不会继承旧的计时或通知。
+
+- 接入分三层。L0 按原生组件自动识别。L1 用 `TryGetState` 按需读取，或用 `TrySubscribePresence` 和 `UnsubscribePresence` 观察进出车。L2 用单参数 `Invalidate` 提示同一根的属性已变。缩放、重量、伤害、网络和玩家逻辑留在内部。完整约定见 [接口文档](INTERFACES.md#shrinkcartapi-v1)。
+- 身份与分类分别维护。仅监听时新根只建身份，查询不创建记录，未分类时两种通知都不触发分类。启用车内玩法时按需更新分类代际，首次观察才读取组件。开启无关功能时保留仍在追踪的物品和头颅，开启防套车需重新确认车类。关闭功能不会丢掉仍需恢复的身份。
+- 原生和公开通知共用 `ShrinkCartRuntime.RequestRefresh`。主机只为已有分类的记录排队，每根一槽。当前容量 256，满队也会将旧分类标为不可执行。组件读取失败会退避。普通刷新在更新中重读，不能凭通知制造在场、缩放或伤害。
+- 如果同一根在真实信号到来时又有待处理变化，按首次推迟的次序推进可提前重读的范围。两次扫描间的空帧不取消已排到的资格，也不累积额度。当前每批最多 4 次，其中一次留给此前已轮到但错过额度的物体，避免持续触发挤占低频扫描的机会。仅已执行的进车后置或已完成的扫描能使用这些机会。提前读取后保留已有队列槽，后续再次变脏才在更新中重读。容量、名额和时序均为内部参数。
+- 首次订阅才创建 `CartPresenceObserver`，最后一人退订时解除车辆清理监听并释放观察器。它用独立的 `PresenceTracker` 复用进车信号和离车防抖规则。外部缩放、分类变化和恢复失败都不改变在车判定。
+- 原版遍历只登记在车变化。每轮扫描沿用开始时的观察器，避免中途订阅只看到半份列表。主机在更新末尾逐个检查物理根和权限，再调用订阅者。仅在订阅变化时更新委托快照。权限轮询间隔内若即时核验抛错，暂停当前消息，恢复后从下一位接收人继续。确认失权、换关或最后一人退订会终止当前批次。回调中新入队的事件留给下次更新。
+- `ValuableObject.Start` 为已分类的物理根发起局部通知。真实扫描中的兜底探测每个对象最多每秒一次，检查本体贵重组件增减或体型变化。发现变化时完整重读，避免沿用过期的装备和座位信息。无需轮询场景或为断门事件挂补丁。
+- 刷新完成后，下一次真实进车或扫描信号才会核对角色及配置。自有物体切换到不同倍率时才调用 `Apply`，同倍率调用会误触恢复。骑乘、下座缓冲和运动学状态仍阻止调整倍率。失去资格时按所有权规则恢复。
+- 例如 RecycleDoors 把门转换为贵重物后，按最终的 `volumeType` 分类。ShrinkCart 不改门的价格、耐久或体型，不改变伤害和破碎逻辑。缺少本体控制器的自定义物体可查询到分类，无法派发缩放。
 
 ## 9. Hook 频率与开销预算
 
 | Hook | 频率 | 预算 |
 |---|---|---|
 | `PhysGrabInCart.Add` Prefix | 每个物理帧 × trigger 内每个未休眠物体（仅主机） | 车套车拦截未激活时 O(1) 返回；激活时一次分类缓存查找 |
-| `PhysGrabInCart.Add` Postfix | 同上 | 无车内功能激活时 O(1) 返回；已跟踪物体只做一次字典查找；新物体只在第一次出现时分类 |
+| `PhysGrabInCart.Add` Postfix | 同上 | 无车内功能和订阅时 O(1) 返回。稳定跟踪时复用记录并刷新在场信号，变化时才重新核对 |
 | `PhysGrabCart.ObjectsInCart` Prefix / Postfix | 每帧 × 每辆车（所有端） | 一次计时器读取；只有真实扫描后（约每车每秒 2 次）才遍历 `itemsInCart` |
 | `PhysGrabObject.Start` Postfix | 每个物体生成时一次（所有端） | 非代币箱只做一次组件查找链 |
+| `ValuableObject.Start` / `PhysGrabObject.OnDestroy` | 每个组件一次 | 只查相关根，已有记录才通知或清理 |
+| 失效队列和恢复重试 | 每帧判断有无工作 | 空闲 O(1)，同一记录的通知合并，重试只在到期时检查 |
+| `CartPresenceObserver` | 仅在有订阅时跟踪 | 复用物理身份和扫描，稳定在车时只更新已有记录。进出车变化时才调用订阅者，不增加场景搜索或 Harmony 补丁 |
+| `PresenceTracker` | 每次确认在车或结束真实扫描 | 缩放路径复用同一跟踪器的有效条目，移除或清空时使引用失效。结束扫描只遍历本车条目。换车和移除用末项填空，均摊 O(1) |
 | 其他 hook | 每次换关 / 复活 / 车或代币箱生成时一次 | 可忽略 |
 | 离车到期检查 | 每帧 | O(1)：只比较最早离车时间；有对象到期时才遍历 |
 | 周期检查 | 按「性能」配置，默认 0.15 s 到 1 s | 与跟踪数量成线性关系，数量多时自动放宽间隔 |
 
 开启「启用调试日志」后，每 10 秒输出一行 `Counters`。预期：
 
-- `classified` 约等于这段时间内新出现的不同物体数；
+- `classified` 统计新分类和成功刷新的次数。`invalidated`、`coalesced`、`queueFull` 分别统计入队、合并和容量不足。
 - `scansProcessed` 约为每辆车每秒 2 次（12 m 内有玩家时）；
 - `triggerFastPath` 接近 `triggerCalls`，说明大部分 trigger 调用都走了快路径。
 
 ## 10. 故障降级矩阵
 
-功能依赖关系为 `Core ← CartObservation ← {ItemShrink, CartNestingGuard, EnemyCrush, DeadHeadShrink, PlayerScaling}`；`ValuableBoxSupport` 独立。依赖不可用时，功能自动不可用。
+功能依赖关系为 `Core ← CartObservation ← {ItemShrink, CartNestingGuard, EnemyCrush, DeadHeadShrink, PlayerScaling, DynamicValuables, ObjectRetirement}`。`ValuableBoxSupport` 独立。首次失败时传播不可用状态，本次加载内各帧直接读结果。
 
 | 故障 | 发现位置 | 影响 | 日志 |
 |---|---|---|---|
@@ -342,24 +367,29 @@ stateDiagram-v2
 | 游戏成员缺失或字段类型变化 | `GameAccessSelfCheck` | 声明中的功能不可用 | Warning `Game member missing/type changed: …`，并写入启动摘要 |
 | 功能在 Tick / Activate / patch 转发中抛异常 | `ModLifecycle.ReportFailure` | 该功能被标为不可用，下一帧停用（尽力恢复）；异常不传回游戏 | Error（同一功能、同一上下文只打一次，附堆栈） |
 | 共享服务异常（车辆清理、换关重置、获得权限时补登记） | `ModLifecycle` / `ShrinkCartRuntime` | CartObservation 不可用，所有车内功能随之停用 | Error |
-| ScalerCore 调用异常 | `ScalerCoreGateway` | 本次缩放或恢复失败（返回 `false` / `Failed`），功能继续运行 | Warning（每种操作只打一次） |
+| ScalerCore 调用异常 | `ScalerCoreGateway` | 施加失败不创建记录，恢复失败保留记录并重试 | Warning（每种操作只打一次） |
 | ScalerCore handler 注册失败 | `ValuableBoxSupport.RegisterHandler` | 代币箱支持不可用 | Warning |
-| 主机判定异常 | `Authority` | 按非主机处理，主机侧功能不激活 | Warning（只打一次） |
+| 主机判定异常 | `Authority` | 即时检查失败时拒绝本次操作，轮询失败时暂停并保留原任期，确认同一任期后继续 | Warning（只打一次） |
+| 进出车回调异常 | `CartPresenceObserver` | 继续通知其他订阅者，原有缩放和恢复照常执行 | Warning（同一回调方法只打一次） |
+| 可选在场记录读写、扫描或移除异常 | `CartPresenceObserver` | 清空通知记录并保留订阅，后续真实信号重新建立记录。原生观察与玩家功能照常运行 | Warning（一次） |
 | 配置绑定或迁移异常 | `Plugin.Awake` | 插件整体停用（`Current = null`，全部 patch 放行） | Error |
 
 构建期的 `BuildTools validate` 会把前两类故障尽量提前到发布之前发现，见 [MAINTENANCE.md](MAINTENANCE.md)。
+
+分类读取失败只标记当前物体，保留上次完整结果并退避 1 秒。失效队列逐项隔离异常，后续物品继续处理。
 
 ## 11. 缓存与失效点
 
 | 缓存 | 位置 | 失效或清理时机 |
 |---|---|---|
-| 对象分类（种类、分类、敌人/头颅/乘坐组件引用、是否商店用品） | `ObjectClassifier` | 换关时清空；按实例 ID 缓存，实例 ID 在单局内不复用 |
+| 对象分类（种类、分类、敌人/头颅/乘坐组件引用、是否商店用品） | `ObjectClassifier` | 物理根、刚体替换、销毁或重生时失效，换关和失去主机权限时清空 |
 | 分类倍率与"是否缩小" | `ObjectInfo` | `ScalingConfigVersion` 变化时重算（任意配置变化都会递增） |
-| 车辆登记（含延迟解析的 inCart 体积） | `CartRegistry` | 车被销毁后，每秒清理一次时移除；换关时清空 |
+| 车辆登记（含延迟解析的 inCart 体积） | `CartRegistry` | 每秒清理已销毁车辆，同 ID 不同引用按换车处理，换关时清空 |
 | 主机判定 | `Authority` | 0.25 秒（unscaled time） |
 | 重缩冷却 / 秒杀重试冷却 | `RetryCooldown` | 查询时移除过期项，并定期 `Prune`；换关或停用时清空 |
 | 所有权 | `ScaleOwnership` | 恢复、放弃跟踪、目标销毁（含玩家离开房间）或失去主机权限时释放；换关时兜底清空 |
 | 离车计时 | `PresenceTracker` | 恢复、放弃跟踪、换关或停用时移除 |
+| 进出车事件 | `CartPresenceObserver` | 旧物理根失效时丢弃旧事件。换关、失去主机权限、总开关关闭或车内观察不可用时清空记录。卸载清除订阅 |
 
 ## 12. 扩展指南
 

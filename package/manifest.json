@@ -1,12 +1,13 @@
 {
     "name":  "ShrinkCart",
-    "version_number":  "0.3.2",
+    "version_number":  "0.4.0",
     "author":  "AngelcoMilk",
     "website_url":  "https://github.com/AngelcoMilk/ShrinkCart",
-    "description":  "R.E.P.O. v0.5.0 shrink-hauler cart with host-driven ScalerCore scaling, default mass scaling, player shrink/grow cart cycle, token box support, and vanilla cart collisions.",
+    "description":  "R.E.P.O. v0.5.4 shrink-hauler cart with host-driven ScalerCore scaling, default mass scaling, player shrink/grow cart cycle, token box & dynamic valuable support, and vanilla cart collisions. Respects other active ScalerCore sessions.",
     "dependencies":  [
                          "BepInEx-BepInExPack-5.4.2305",
-                         "Vippy-ScalerCore-1.1.1",
-                         "REPOModding-REPOConfig-1.2.7"
+                         "Vippy-ScalerCore-1.1.2",
+                         "REPOModding-REPOConfig-1.4.0",
+                         "REPOModding-MenuLib-2.7.0"
                      ]
 }

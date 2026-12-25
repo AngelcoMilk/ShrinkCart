@@ -1,3 +1,4 @@
+using System;
 using NUnit.Framework;
 using ShrinkCart.Domain;
 
@@ -68,19 +69,23 @@ namespace ShrinkCart.Tests.Domain
     {
         [TestCase("Valuable Enemy - Small(Clone)", "Enemy - Small")]
         [TestCase("  Item Cart Cannon(Clone) ", "Item Cart Cannon")]
+        [TestCase("Valuable Valuable Enemy - Small(Clone)(Clone)", "Enemy - Small")]
+        [TestCase("Item (Clone)Cart Valuable Laser", "Item Cart Laser")]
         [TestCase(null, "")]
         public void Clean(string input, string expected)
         {
-            Assert.That(ObjectNames.Clean(input), Is.EqualTo(expected));
+            Assert.That(ObjectNames.Clean(input).ToString(), Is.EqualTo(expected));
         }
 
         [TestCase("Enemy - Small", "EnemyOrbSmall")]
         [TestCase("enemy - medium", "EnemyOrbMedium")]
         [TestCase("Enemy - Big", "EnemyOrbBig")]
+        [TestCase("Enemy - Big - Modded", "EnemyOrbBig")]
+        [TestCase("Enemy-  mEDium\t", "EnemyOrbMedium")]
         [TestCase("Enemy - Berserker", "EnemyOrbBerserker")]
         public void ParsesEnemyOrbs(string cleanName, string expectedCategory)
         {
-            Assert.That(ObjectNames.TryParseEnemyOrb(cleanName, out ShrinkCategory category), Is.True);
+            Assert.That(ObjectNames.TryParseEnemyOrb(cleanName.AsSpan(), out ShrinkCategory category), Is.True);
             Assert.That(category.ToString(), Is.EqualTo(expectedCategory));
         }
 
@@ -90,7 +95,7 @@ namespace ShrinkCart.Tests.Domain
         [TestCase("")]
         public void RejectsNonOrbs(string cleanName)
         {
-            Assert.That(ObjectNames.TryParseEnemyOrb(cleanName, out _), Is.False);
+            Assert.That(ObjectNames.TryParseEnemyOrb(cleanName.AsSpan(), out _), Is.False);
         }
     }
 

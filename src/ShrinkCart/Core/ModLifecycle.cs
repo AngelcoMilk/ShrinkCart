@@ -35,7 +35,13 @@ namespace ShrinkCart.Core
             _onLevelReset = onLevelReset;
         }
 
-        internal bool IsHost => _wasHost;
+        internal bool IsHost => _wasHost && !_authority.Suspended;
+        internal bool HasHostState => _wasHost;
+        internal bool Suspended => _authority.Suspended;
+        internal bool TryCheckHost(out bool host) => _authority.TryCheckNow(out host);
+
+        // 只有实际启停才需要重建车内路由的开关快照。
+        internal int ActivityRevision { get; private set; }
 
         internal bool IsActive(FeatureId feature)
         {
@@ -55,6 +61,7 @@ namespace ShrinkCart.Core
         internal void Update(float now, float unscaledNow)
         {
             bool host = _authority.Poll(unscaledNow);
+            if (_authority.Suspended) return;
             if (host != _wasHost)
             {
                 _wasHost = host;
@@ -170,6 +177,7 @@ namespace ShrinkCart.Core
             {
                 feature.Activate(now);
                 _active[(int)feature.Id] = true;
+                ActivityRevision++;
                 ModLog.Debug("Feature activated: " + feature.Id);
             }
             catch (Exception ex)
@@ -182,6 +190,7 @@ namespace ShrinkCart.Core
         private void Deactivate(IFeature feature, DeactivateReason reason, float now)
         {
             _active[(int)feature.Id] = false;
+            ActivityRevision++;
             try
             {
                 feature.Deactivate(reason, now);

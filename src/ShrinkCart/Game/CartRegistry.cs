@@ -13,6 +13,8 @@ namespace ShrinkCart.Game
     {
         private readonly Dictionary<int, CartInfo> _carts = new Dictionary<int, CartInfo>();
         private readonly List<int> _removeIds = new List<int>(8);
+        // 连续扫描同一辆车时，避免再次跨到 Unity 读取 ID 和查表。替换和移除仍按登记表处理。
+        private CartInfo _last;
 
         /// <summary>车被销毁时通知：参数为车实例 ID 与当前时间。</summary>
         internal event Action<int, float> CartRemoved;
@@ -28,15 +30,22 @@ namespace ShrinkCart.Game
                 return null;
             }
 
+            if (_last != null && ReferenceEquals(_last.Cart, cart)) return _last;
             int id = cart.GetInstanceID();
-            if (!_carts.TryGetValue(id, out CartInfo info))
+            if (!_carts.TryGetValue(id, out CartInfo info) || !ReferenceEquals(info.Cart, cart))
             {
+                if (info != null)
+                {
+                    CartRemoved?.Invoke(id, Time.time);
+                }
+
                 info = new CartInfo(cart, id);
                 _carts[id] = info;
-                ModLog.Debug("Registered cart: " + cart.name + (info.IsSmall ? " (small)" : string.Empty));
+                if (ModLog.DebugEnabled)
+                    ModLog.Debug("Registered cart: " + cart.name + (info.IsSmall ? " (small)" : string.Empty));
             }
 
-            return info;
+            return _last = info;
         }
 
         internal void RegisterExisting()
@@ -61,6 +70,7 @@ namespace ShrinkCart.Game
 
             for (int i = 0; i < _removeIds.Count; i++)
             {
+                if (_last?.Id == _removeIds[i]) _last = null;
                 _carts.Remove(_removeIds[i]);
                 Action<int, float> handler = CartRemoved;
                 if (handler != null)
@@ -72,6 +82,7 @@ namespace ShrinkCart.Game
 
         internal void Clear()
         {
+            _last = null;
             _carts.Clear();
         }
 

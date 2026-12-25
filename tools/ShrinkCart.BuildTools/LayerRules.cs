@@ -12,7 +12,7 @@ namespace ShrinkCart.BuildTools
     /// 依赖只能指向同层或更低层；新增命名空间必须先在这里登记层次。</item>
     /// <item>Domain：只允许 BCL（纯逻辑，可单元测试）。</item>
     /// <item>Config：外部只允许 BCL 与 BepInEx（不接触 Unity、游戏与 ScalerCore）。</item>
-    /// <item>ScalerCore.ScaleManager：只允许 Scaling.ScalerCoreGateway 调用（统一异常处理与所有权记录）。</item>
+    /// <item>只允许 Scaling.ScalerCoreGateway 调用 ScalerCore.ScaleManager，所有路径都禁止强制接管。</item>
     /// </list>
     /// </summary>
     internal static class LayerRules
@@ -63,17 +63,14 @@ namespace ShrinkCart.BuildTools
                 }
 
                 CheckReferences(type, outer.Namespace, layer, report);
-                if (outer.FullName != GatewayType)
-                {
-                    CheckScaleManager(type, report);
-                }
+                CheckScaleManager(type, outer.FullName == GatewayType, report);
             }
 
             if (report.FailureCount == failuresBefore)
             {
                 report.Pass(
                     "Layer rules hold: dependencies point downward (" + string.Join(" > ", Layers.Select(l => l.Substring(ModAssembly.Length + 1))) +
-                    "), Domain uses only the BCL, Config stays off Unity/game/ScalerCore, only ScalerCoreGateway calls ScaleManager.");
+                    "), Domain uses only the BCL, Config stays off Unity/game/ScalerCore, only ScalerCoreGateway calls ScaleManager, no Force* calls.");
             }
         }
 
@@ -113,7 +110,7 @@ namespace ShrinkCart.BuildTools
             }
         }
 
-        private static void CheckScaleManager(TypeDefinition type, Report report)
+        private static void CheckScaleManager(TypeDefinition type, bool isGateway, Report report)
         {
             foreach (MethodDefinition method in type.Methods)
             {
@@ -123,9 +120,15 @@ namespace ShrinkCart.BuildTools
                     reference => { },
                     member =>
                     {
-                        if (member.DeclaringType.GetElementType().FullName == ScaleManagerType && reported.Add(member.Name))
+                        if (member.DeclaringType.GetElementType().FullName != ScaleManagerType || !reported.Add(member.Name))
                         {
-                            report.Fail(type.FullName + "." + method.Name + " calls " + ScaleManagerType + "." + member.Name + "; only ScalerCoreGateway may call ScaleManager.");
+                            return;
+                        }
+
+                        if (!isGateway || member.Name.StartsWith("Force", StringComparison.Ordinal))
+                        {
+                            report.Fail(type.FullName + "." + method.Name + " calls " + ScaleManagerType + "." + member.Name +
+                                (isGateway ? ". Bypassing external scale ownership is forbidden." : ". Only ScalerCoreGateway may call ScaleManager."));
                         }
                     });
             }

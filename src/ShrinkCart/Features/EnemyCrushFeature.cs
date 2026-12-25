@@ -18,8 +18,11 @@ namespace ShrinkCart.Features
         private const float PruneIntervalSeconds = 5.0f;
 
         private readonly RetryCooldown _retry = new RetryCooldown();
+        private readonly Authority _authority;
         private float _nextPrune;
         private bool _active;
+
+        internal EnemyCrushFeature(Authority authority) => _authority = authority;
 
         public FeatureId Id => FeatureId.EnemyCrush;
 
@@ -66,32 +69,39 @@ namespace ShrinkCart.Features
             }
 
             int id = enemy.GetInstanceID();
-            if (_retry.IsCooling(id, now))
-            {
-                return;
-            }
-
             EnemyHealth health = GameAccess.HealthOf(enemy);
-            if (health == null)
+            if (health == null || _retry.IsCooling(id, now, health))
             {
                 return;
             }
 
             int currentHealth = GameAccess.CurrentHealth(health);
-            if (GameAccess.IsDead(health) || currentHealth <= 0)
+            if (GameAccess.IsDead(health) || currentHealth <= 0 || !_authority.CheckNow())
             {
                 return;
             }
 
-            _retry.Start(id, now, KillRetryCooldownSeconds);
+            _retry.Start(id, now, KillRetryCooldownSeconds, health);
             try
             {
-                health.Hurt(Math.Max(currentHealth, health.health) + 1, Vector3.up);
-                ModLog.Debug("Instant killed enemy entering cart: " + enemy.name);
+                int damage = Math.Max(currentHealth, health.health);
+                health.Hurt(damage == int.MaxValue ? damage : damage + 1, Vector3.up);
+                bool confirmed = health != null && GameAccess.IsDead(health);
+                if (confirmed)
+                {
+                    // 死亡状态本身已能防止重复命中。重生后即使复用同一实例也可立即再次触发。
+                    _retry.Cancel(id);
+                }
+
+                if (ModLog.DebugEnabled)
+                {
+                    ModLog.Debug(confirmed ? "Confirmed enemy death in cart: " + enemy.name
+                        : "Cart damage sent, death not confirmed: " + enemy.name);
+                }
             }
             catch (Exception ex)
             {
-                _retry.Cancel(id);
+                // 外部伤害处理抛错时同样保留冷却，防止下一次物理触发立即重试。
                 ModLog.WarnOnce("enemy-crush", "Failed to instant kill enemy entering cart: " + ex.Message);
             }
         }

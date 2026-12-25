@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    纯逻辑（Domain）与配置（Config）的单元测试。以源码链接方式编入，因此这两层不能引用 Unity 场景类型、
-    Assembly-CSharp 或 ScalerCore——越界会让本项目直接编译失败。
+    以源码链接方式测试 Domain、Config 及车内运行路径。Runtime 中只替换 Unity、游戏和 ScalerCore，
+    分层由 BuildTools 对真实插件的 IL 另行校验。
     以 net472 运行：BepInEx 5 在 .NET Framework 上可直接加载（与游戏内 Mono 相同的 API 面）。
   -->
   <PropertyGroup>
@@ -15,8 +15,13 @@
   <ItemGroup>
     <Compile Include="..\..\src\ShrinkCart\Domain\**\*.cs" LinkBase="Linked\Domain" />
     <Compile Include="..\..\src\ShrinkCart\Config\**\*.cs" LinkBase="Linked\Config" />
-    <Compile Include="..\..\src\ShrinkCart\Core\FeatureId.cs" LinkBase="Linked\Core" />
-    <Compile Include="..\..\src\ShrinkCart\Core\ModLog.cs" LinkBase="Linked\Core" />
+    <Compile Include="..\..\src\ShrinkCart\Core\*.cs" LinkBase="Linked\Core" />
+    <Compile Include="..\..\src\ShrinkCart\Api\*.cs" LinkBase="Linked\Api" />
+    <Compile Include="..\..\src\ShrinkCart\Bootstrap\ShrinkCartRuntime.cs" LinkBase="Linked\Bootstrap" />
+    <Compile Include="..\..\src\ShrinkCart\Features\*.cs" LinkBase="Linked\Features" />
+    <Compile Include="..\..\src\ShrinkCart\Game\*.cs" LinkBase="Linked\Game" />
+    <Compile Include="..\..\src\ShrinkCart\Scaling\*.cs" LinkBase="Linked\Scaling" />
+    <Compile Include="..\..\src\ShrinkCart\Patches\ObjectLifecyclePatches.cs;..\..\src\ShrinkCart\Patches\CartPatches.cs" LinkBase="Linked\Patches" />
     <None Include="..\fixtures\config\*.cfg" LinkBase="fixtures\config" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -31,15 +36,17 @@
   <!--
     BepInEx 5 的 BepInEx.dll 引用 UnityEngine；测试进程需要能加载它（本机游戏目录，复制到 bin，不入库）。
     Unity 程序集引用强签名的 netstandard 2.1.0.0，而 .NET Framework 自带的是 2.0.0.0，所以还要带上游戏自带的
-    netstandard.dll（只复制，不参与编译）。
+    netstandard.dll（只复制，不参与编译）。为实际引擎 DLL 指定别名，避免与测试替身混用。
   -->
   <ItemGroup>
     <Reference Include="UnityEngine">
       <HintPath>$(REPOManagedDir)UnityEngine.dll</HintPath>
+      <Aliases>EngineForBepInEx</Aliases>
       <Private>true</Private>
     </Reference>
     <Reference Include="UnityEngine.CoreModule">
       <HintPath>$(REPOManagedDir)UnityEngine.CoreModule.dll</HintPath>
+      <Aliases>EngineForBepInEx</Aliases>
       <Private>true</Private>
     </Reference>
     <None Include="$(REPOManagedDir)netstandard.dll" Link="netstandard.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />

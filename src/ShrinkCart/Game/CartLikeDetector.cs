@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace ShrinkCart.Game
@@ -10,7 +11,7 @@ namespace ShrinkCart.Game
     /// </summary>
     internal static class CartLikeDetector
     {
-        internal static bool Compute(PhysGrabObject item, string cleanName)
+        internal static bool Compute(PhysGrabObject item, ReadOnlySpan<char> cleanName)
         {
             if (HasOnSelfParentOrChildren<PhysGrabCart>(item) ||
                 HasOnSelfParentOrChildren<ItemVehicle>(item) ||
@@ -21,7 +22,7 @@ namespace ShrinkCart.Game
                 return true;
             }
 
-            if (cleanName == "Item Cart Cannon" || cleanName == "Item Cart Laser")
+            if (cleanName.SequenceEqual("Item Cart Cannon".AsSpan()) || cleanName.SequenceEqual("Item Cart Laser".AsSpan()))
             {
                 return true;
             }
@@ -41,8 +42,8 @@ namespace ShrinkCart.Game
         private static bool HasOnSelfParentOrChildren<T>(PhysGrabObject item)
             where T : Component
         {
-            return item.GetComponent<T>() != null ||
-                   item.GetComponentInParent<T>() != null ||
+            // 两个 Unity 层级查询都包含自身，子树查询还包含未激活的节点。
+            return item.GetComponentInParent<T>() != null ||
                    item.GetComponentInChildren<T>(true) != null;
         }
     }

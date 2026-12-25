@@ -1,12 +1,13 @@
 using System;
 using System.Collections.Generic;
-using ScalerCore;
+using System.Runtime.CompilerServices;
 using ShrinkCart.Config;
 using ShrinkCart.Core;
 using ShrinkCart.Domain;
 using ShrinkCart.Game;
 using ShrinkCart.Scaling;
 using UnityEngine;
+using OwnedScale = ShrinkCart.Scaling.ScaleOwnership.OwnedScale;
 
 namespace ShrinkCart.Features
 {
@@ -22,13 +23,15 @@ namespace ShrinkCart.Features
     {
         private const float MountSettleSeconds = 1.5f;
         private const float MountHoldMarginSeconds = 0.25f;
+        private const float RescaleRetrySeconds = 1f;
 
         private readonly CartRegistry _carts;
         private readonly ObjectClassifier _classifier;
         private readonly ScalerCoreGateway _scaling;
         private readonly PresenceTracker _presence = new PresenceTracker();
         private readonly RetryCooldown _reshrinkCooldown = new RetryCooldown();
-        private readonly Dictionary<int, TrackedItem> _items = new Dictionary<int, TrackedItem>();
+        private readonly Dictionary<int, OwnedScale> _items = new Dictionary<int, OwnedScale>();
+        private Dictionary<int, ScalerCore.ScaleController> _external;
         private readonly List<int> _ids = new List<int>(16);
         private readonly List<int> _due = new List<int>(16);
         private float _nextMaintenance;
@@ -63,10 +66,12 @@ namespace ShrinkCart.Features
             }
             else
             {
+                _scaling.RequirePendingRestores(heads: false);
                 RestoreAll(now);
             }
 
             _reshrinkCooldown.Clear();
+            _external?.Clear();
             _active = false;
         }
 
@@ -74,11 +79,13 @@ namespace ShrinkCart.Features
         {
             RestoreAll(now);
             _reshrinkCooldown.Clear();
+            _external?.Clear();
         }
 
-        internal bool TryMarkSeen(int id, int cartId, float now)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal bool TryMarkSeen(ObjectInfo info, int cartId)
         {
-            return _active && _presence.TryMarkSeen(id, cartId, now);
+            return _active && _presence.TryMarkSeen(info.ScalePresence, cartId);
         }
 
         internal void BeginScan(int cartId)
@@ -98,56 +105,68 @@ namespace ShrinkCart.Features
         }
 
         /// <summary>未被跟踪的候选物品出现在车内（trigger 或扫描）。</summary>
-        internal void OnCandidateInCart(PhysGrabObject item, ObjectInfo info, int cartId, float now)
+        internal void OnCandidateInCart(PhysGrabObject item, ObjectInfo info, int cartId, float now, bool fromScan)
         {
             if (!_active || !_classifier.TryGetShrinkFactor(info, out float factor))
             {
                 return;
             }
 
-            if (info.Mounting != null && info.Mounting.AnyoneSeated())
+            if ((info.Equippable != null && info.Equippable.IsEquipped()) || !CanResizeNow(info, now))
             {
-                _reshrinkCooldown.Start(info.Id, now, MountSettleSeconds);
-                return;
-            }
-
-            if (item.dead ||
-                (info.Equippable != null && info.Equippable.IsEquipped()) ||
-                (item.rb != null && item.rb.isKinematic) ||
-                _reshrinkCooldown.IsCooling(info.Id, now))
-            {
-                return;
-            }
-
-            GameObject target = item.gameObject;
-            if (_scaling.IsScaled(target))
-            {
-                // 其他来源（缩小枪、其他 mod）的缩放：不接管、不恢复。
                 return;
             }
 
             bool valuableBox = info.Category == ShrinkCategory.ValuableBox;
+            ScaleKind kind = valuableBox ? ScaleKind.ValuableBox : ScaleKind.Item;
+            OwnedScale resumed = _scaling.TryResumeExit(info, kind);
+            if (resumed != null)
+            {
+                _external?.Remove(info.TrackingId);
+                Track(resumed, info, cartId, now);
+                if (!MathUtil.Approximately(resumed.Options.Factor, factor))
+                    info.NeedsReconcile = !Reconcile(info, now);
+                return;
+            }
+
+            // 真实扫描始终穿透缓存。持续 trigger 只在同一外部控制器仍然活动时跳过。
+            // 一旦恢复或控制器销毁，立即重新走网关，不延长上游的锁定时间。
+            if (_external != null && _external.TryGetValue(info.TrackingId, out var existing))
+            {
+                if (!fromScan && existing != null && existing.IsScaled) return;
+                _external.Remove(info.TrackingId);
+            }
+
+            GameObject target = item.gameObject;
             if (valuableBox && !ValuableBoxSupport.EnsureController(target))
             {
-                ModLog.Debug("Token/cosmetic box controller not ready, retrying on next observation: " + target.name + " kind=" + SpecialBoxDetector.Describe(item));
                 return;
             }
 
-            ScaleOptions options = ScaleOptionsFactory.ForItem(factor, valuableBox);
-            if (!_scaling.TryApply(target, options, valuableBox ? ScaleKind.ValuableBox : ScaleKind.Item))
+            OwnedScale tracked = _scaling.TryApply(target, ScaleOptionsFactory.ForItem(factor, valuableBox),
+                kind, info, out var busy);
+            if (tracked == null)
             {
-                if (valuableBox)
+                if (busy != null)
                 {
-                    ModLog.Debug("ScalerCore rejected token/cosmetic box shrink: " + target.name + " kind=" + SpecialBoxDetector.Describe(item));
+                    _external ??= new Dictionary<int, ScalerCore.ScaleController>();
+                    _external[info.TrackingId] = busy;
                 }
-
                 return;
             }
 
+            Track(tracked, info, cartId, now);
+            if (ModLog.DebugEnabled)
+            {
+                ModLog.Debug("Shrunk " + target.name + " as " + info.Category + " factor=" + factor.ToString("0.###"));
+            }
+        }
+
+        private void Track(OwnedScale tracked, ObjectInfo info, int cartId, float now)
+        {
             bool wasEmpty = _items.Count == 0;
-            TrackedItem tracked = new TrackedItem(target, info.Equippable, info.Mounting, factor);
-            _items[info.Id] = tracked;
-            _presence.Track(info.Id, cartId, now);
+            _items[info.TrackingId] = tracked;
+            info.ScalePresence = _presence.Track(info.TrackingId, cartId, now);
             if (wasEmpty)
             {
                 // 空闲时维护间隔可能是最大值；有新物品后尽快按新节奏检查。
@@ -155,7 +174,59 @@ namespace ShrinkCart.Features
             }
 
             HoldMountingUntilNextCheck(tracked, now);
-            ModLog.Debug("Shrunk " + target.name + " as " + info.Category + " factor=" + factor.ToString("0.###"));
+        }
+
+        private bool CanResizeNow(ObjectInfo info, float now)
+        {
+            if (info.Mounting != null && info.Mounting.AnyoneSeated())
+            {
+                _reshrinkCooldown.Start(info.TrackingId, now, MountSettleSeconds);
+                return false;
+            }
+
+            return !info.Root.dead && (info.Body == null || !info.Body.isKinematic) &&
+                   !_reshrinkCooldown.IsCooling(info.TrackingId, now);
+        }
+
+        // 返回 false 时保留待核对标记，等下一次原版信号。刷新本身没有在场或缩放权限。
+        internal bool Reconcile(ObjectInfo info, float now)
+        {
+            _external?.Remove(info.TrackingId);
+            if (!_items.TryGetValue(info.TrackingId, out OwnedScale owned))
+            {
+                return true;
+            }
+
+            if (!_classifier.TryGetShrinkFactor(info, out float factor) ||
+                (info.Category == ShrinkCategory.ValuableBox) != (owned.Kind == ScaleKind.ValuableBox) ||
+                (info.Equippable != null && info.Equippable.IsEquipped()))
+            {
+                Restore(info.TrackingId, now);
+            }
+            else if (!CanResizeNow(info, now))
+            {
+                return false;
+            }
+            else if (!_scaling.TryChangeFactor(owned, factor))
+            {
+                // 临时读取失败或派发被拒绝时仍在车里，不能把它当成离车安排恢复。
+                if (!_scaling.WasReleased(owned))
+                {
+                    _reshrinkCooldown.Start(info.TrackingId, now, RescaleRetrySeconds);
+                    return false;
+                }
+
+                OnExternalRelease(info.TrackingId, owned, now);
+            }
+
+            return true;
+        }
+
+        internal void Retire(ObjectInfo info)
+        {
+            _external?.Remove(info.TrackingId);
+            Drop(info.TrackingId);
+            _reshrinkCooldown.Cancel(info.TrackingId);
         }
 
         public void Tick(float now)
@@ -167,7 +238,7 @@ namespace ShrinkCart.Features
                 _presence.CollectDue(now, debounce, _due);
                 for (int i = 0; i < _due.Count; i++)
                 {
-                    Restore(_due[i], now);
+                    Restore(_due[i], now, leavingCart: true);
                 }
             }
 
@@ -193,25 +264,33 @@ namespace ShrinkCart.Features
             for (int i = 0; i < _ids.Count; i++)
             {
                 int id = _ids[i];
-                TrackedItem tracked = _items[id];
-                if (tracked.Target == null)
+                if (!_items.TryGetValue(id, out OwnedScale tracked))
+                {
+                    continue;
+                }
+
+                if (!tracked.Subject.IsLive)
                 {
                     Drop(id);
                     continue;
                 }
 
-                if (!_scaling.IsOurs(tracked.Target))
+                if (_scaling.WasReleased(tracked))
                 {
-                    ModLog.Debug("Scale was released outside ShrinkCart, re-shrink allowed after cooldown: " + tracked.Target.name);
-                    HoldMountingWhileRestoring(tracked);
-                    Drop(id);
-                    _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
+                    if (ModLog.DebugEnabled)
+                    {
+                        ModLog.Debug("Scale was released outside ShrinkCart, re-shrink allowed after cooldown: " + tracked.Target.name);
+                    }
+                    OnExternalRelease(id, tracked, now);
                     continue;
                 }
 
-                if (tracked.Equippable != null && tracked.Equippable.IsEquipped())
+                if (tracked.Subject.Equippable != null && tracked.Subject.Equippable.IsEquipped())
                 {
-                    ModLog.Debug("Restoring tracked equippable before equipped use: " + tracked.Target.name);
+                    if (ModLog.DebugEnabled)
+                    {
+                        ModLog.Debug("Restoring tracked equippable before equipped use: " + tracked.Target.name);
+                    }
                     Restore(id, now);
                     continue;
                 }
@@ -229,52 +308,73 @@ namespace ShrinkCart.Features
                 ModConfig.SafeMaximumItemScanIntervalSeconds());
         }
 
-        private void Restore(int id, float now)
+        private void Restore(int id, float now, bool leavingCart = false)
         {
             _presence.Remove(id);
-            if (!_items.TryGetValue(id, out TrackedItem tracked))
+            if (!_items.TryGetValue(id, out OwnedScale tracked))
             {
                 return;
             }
 
             _items.Remove(id);
+            // 离车派发本身可能收到真实回车。先让回调验证原会话，再决定是否开始重缩冷却。
+            if (!leavingCart) _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
+            RestoreResult result = _scaling.Restore(tracked, leavingCart);
+            if (leavingCart && result != RestoreResult.Failed && !_items.ContainsKey(id))
+                _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
+            if (result == RestoreResult.Restored)
+            {
+                if (ModLog.DebugEnabled)
+                {
+                    ModLog.Debug("Restored " + tracked.Target.name + " speed=" + ModConfig.SafeRestoreScaleSpeed().ToString("0.###"));
+                }
+            }
+        }
+
+        private void HoldMountingUntilNextCheck(OwnedScale tracked, float now)
+        {
+            if (tracked.Subject.Mounting != null && _scaling.CanWrite)
+            {
+                tracked.Subject.Mounting.OverrideDisableMounting(_nextMaintenance - now + MountHoldMarginSeconds);
+            }
+        }
+
+        // 失败后物品已退出在场表。每次重试都要覆盖等待期和 ScalerCore 的恢复动画。
+        internal static void HoldMountingWhileRestoring(OwnedScale tracked, float retryDelay)
+        {
+            try
+            {
+                if (tracked.Subject?.Mounting != null && tracked.IsLive)
+                {
+                    tracked.Subject.Mounting.OverrideDisableMounting(retryDelay +
+                        (1f - tracked.Options.Factor) / ModConfig.SafeRestoreScaleSpeed() + MountHoldMarginSeconds);
+                }
+            }
+            catch (Exception ex)
+            {
+                ModLog.WarnOnce("restore.mount", "Could not protect the seat during restore: " + ex.Message);
+            }
+        }
+
+        private void OnExternalRelease(int id, OwnedScale tracked, float now)
+        {
+            if (tracked.IsLive && !tracked.Controller.IsScaled && tracked.Subject.Mounting != null && _scaling.CanWrite)
+            {
+                HoldMountingWhileRestoring(tracked, 0f);
+            }
+
+            Drop(id);
             _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
-            if (tracked.Target == null)
-            {
-                _scaling.Forget(id);
-                return;
-            }
-
-            if (_scaling.Restore(tracked.Target, ModConfig.SafeRestoreScaleSpeed()) == RestoreResult.Restored)
-            {
-                HoldMountingWhileRestoring(tracked);
-                ModLog.Debug("Restored " + tracked.Target.name + " speed=" + ModConfig.SafeRestoreScaleSpeed().ToString("0.###"));
-            }
-        }
-
-        private void HoldMountingUntilNextCheck(TrackedItem tracked, float now)
-        {
-            if (tracked.Mounting != null)
-            {
-                tracked.Mounting.OverrideDisableMounting(_nextMaintenance - now + MountHoldMarginSeconds);
-            }
-        }
-
-        // ScalerCore 的恢复动画时长 = (1 - 倍率) / 恢复速度。
-        private static void HoldMountingWhileRestoring(TrackedItem tracked)
-        {
-            if (tracked.Mounting != null)
-            {
-                tracked.Mounting.OverrideDisableMounting(
-                    (1f - tracked.Factor) / ModConfig.SafeRestoreScaleSpeed() + MountHoldMarginSeconds);
-            }
         }
 
         private void Drop(int id)
         {
-            _items.Remove(id);
-            _presence.Remove(id);
-            _scaling.Forget(id);
+            if (_items.TryGetValue(id, out OwnedScale owned))
+            {
+                _items.Remove(id);
+                _presence.Remove(id);
+                _scaling.Forget(owned);
+            }
         }
 
         private void RestoreAll(float now)
@@ -296,9 +396,9 @@ namespace ShrinkCart.Features
 
         private void ForgetAll()
         {
-            foreach (int id in _items.Keys)
+            foreach (OwnedScale owned in _items.Values)
             {
-                _scaling.Forget(id);
+                _scaling.Forget(owned);
             }
 
             _items.Clear();
@@ -308,25 +408,6 @@ namespace ShrinkCart.Features
         private void OnCartRemoved(int cartId, float now)
         {
             _presence.OnCartRemoved(cartId, now);
-        }
-
-        private sealed class TrackedItem
-        {
-            internal TrackedItem(GameObject target, ItemEquippable equippable, SemiMounting mounting, float factor)
-            {
-                Target = target;
-                Equippable = equippable;
-                Mounting = mounting;
-                Factor = factor;
-            }
-
-            internal GameObject Target { get; }
-
-            internal ItemEquippable Equippable { get; }
-
-            internal SemiMounting Mounting { get; }
-
-            internal float Factor { get; }
         }
     }
 }

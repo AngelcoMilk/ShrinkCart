@@ -10,6 +10,126 @@
 >
 > `build.ps1` 每次都会校验这些块是否与代码一致，不一致时构建失败。
 
+## ShrinkCartApi v1
+
+ShrinkCart 0.4.0 在 `ShrinkCart.dll` 的 `ShrinkCart` 命名空间中提供三种可选能力。标准贵重物按游戏的物理根、组件和体型识别，无须引用插件。跨多步改造的物品可以在最后通知一次。显示物品状态和监听进出车可分别接入。
+
+```csharp
+public static int Version { get; }       // 1
+public static int MinorVersion { get; }  // 0
+public static bool TryGetState(PhysGrabObject root, out ShrinkCartState state);
+public static InvalidateResult Invalidate(PhysGrabObject root);
+public static bool TrySubscribePresence(Action<PhysGrabObject, bool> handler);
+public static void UnsubscribePresence(Action<PhysGrabObject, bool> handler);
+```
+
+所有方法在 Unity 主线程调用。`root` 必须是游戏实际使用的物理根 `PhysGrabObject`。接口不从子节点向上猜测根，不创建控制器或观测记录，不发送 RPC。接口保留重量、座位、装备、伤害、玩家和缩放归属的内部判定。无法通过通知传入类别、配置、倍率或要求移交控制。
+
+### 读取已有观测
+
+`TryGetState` 返回本机不可变快照。返回 `false` 时只看 `Status`，可能为 `Unavailable`、`WrongThread`、`InvalidRoot`、`NotObserved`、`Stale`（销毁或物理身份已变）或 `ReadFailed`。未建记录时不会扫描场景。客户端通常没有对应记录。一次成功查询会核对本体控制器，适合选中物体或收到通知时读取，避免逐帧遍历。
+
+| 返回 `true` 时的字段 | 含义 |
+|---|---|
+| `Status` | 固定为 `Ok`，表示已经取得快照 |
+| `ClassificationStatus` | 只有 `Current` 可以使用分类。其余为 `Pending`（已排队）、`Stale`（已失效）、`Failed`（重读异常）、`Unclassified`（仅记录身份）或 `Unknown` |
+| `Kind` | `Unsupported / Item / CartLike / DeathHead / Enemy`。分类不可用时为 `Unknown`。不同体型的贵重物和普通敌人球对外均可归为 `Item`，实际倍率和资格仍受配置约束 |
+| `Phase` | `Observed` 表示无活动会话，`ActiveOwned` 表示本模组持有，`ExternalOwned` 表示本机无法确认为自有的活动会话，`RecoveryPending` 表示本模组等待重试恢复。未知值按 `Unknown` 处理 |
+| `HasController`、`IsAuthoritative` | 是否读到同根控制器，以及本机当前是否仍为原会话主机。权限暂停、换房或本地玩家编号变化时不能凭旧快照操作 |
+| `ActiveFactor` | 活动会话的倍率。无活动会话或默认结构为 1。动画中的模型尺寸可能不同 |
+
+查询成功不保证物品在车内。被取消的原版触发也可能在防套车前置留下记录。分类是最近一次读取到的游戏事实，尚未发现的静默改动可能暂时不可见。缩放归属与分类有效性互相独立。外部活动会话即使没有锁也会被跳过。ScalerCore 缺少用于核对的会话唯一标识，同一控制器在两次核对间以完全相同的无锁参数重开时可能无法区分。
+
+### 改造完成后通知
+
+单机或主机在同一物理根的组件、用途或体型变更完成后调用一次 `ShrinkCartApi.Invalidate(root)`。无需预先查询。原生 `ValuableObject.Start` 和真实扫描中的贵重物探测也会触发局部重读，所以通常无需为动态贵重物单独接入。未改变贵重组件或体型的其他字段变化无法普遍自动发现。
+
+更换根或刚体后，旧记录失效，等待游戏重新观察。若新刚体沿用仍在缩放的控制器，旧记录不会对它执行恢复。外部修改活动会话的控制选项也可能使该会话变为 `ExternalOwned`。接入方应考虑此时的恢复流程，`Invalidate` 无法转移缩放归属。
+
+| 返回值 | 接入方下一步 |
+|---|---|
+| `Accepted` | 已接收或合并，结束本次调用。没有完成回调，也不承诺一定缩放 |
+| `Ignored` | 尚无可刷新的分类，留给后续真实观察 |
+| `RetryLater` | 队列压力或失败退避。确有需要时在后续生命周期节点有限重试，避免每帧重发 |
+| `InvalidRoot` | 丢弃已失效的旧引用 |
+| `NotHost / WrongThread / Unavailable` | 确认主机、线程和插件生命周期。无法使用时保留原有玩法 |
+
+通知不制造进车、离车、伤害或缩放。正常批次在更新中按物理身份合并。持续收到变化时，已被推迟的物品可能在下一次有效原版信号中提前复核。队列容量、提前复核额度和具体帧序属于实现细节，调用方不能依赖。
+
+一次改造完成后通知一次即可。每次通知都会让下一次进车重新检查防套车条件，避免同一物品再次变成载具后被误放行。请勿在每个物理触发里重复调用。
+
+### 订阅任意车的在场变化
+
+- `TrySubscribePresence` 返回 `true` 只确认已注册。运行时未建立、已卸载、观察功能不可用、委托为空或线程错误时返回 `false`。总开关关闭或当前为客户端时仍可注册。用原委托调用 `UnsubscribePresence`，未注册和重复退订均无操作。
+- 每个委托只注册一次。组合委托按调用列表逐项注册、去重和退订。每条消息开始时确定接收人，回调中的增删从下一条消息起生效。最后一人退出会清空记录并取消剩余批次。
+- 单机或主机在更新末尾调用 `handler(root, true)`，表示首次在有效原版触发或真实扫描中看到物体在任意车内。被其他补丁取消的触发或扫描不计入。锁定球、不可缩物品也可能进车。
+- 真实扫描确认缺席或车辆被移除，再经过离车防抖，才通知 `false`。缺少真实扫描时不会仅凭时间推断离车。防抖内换车算连续在场。
+- 不补发历史。迟订阅者可能先收到离车。换关、失去主机权限、关闭总开关或观察降级时静默清空在场记录，保留订阅。根销毁、重生或替换时丢弃该根的旧记录。卸载插件时清空订阅。
+- 回调中查询得到当时的状态，进车可能早于缩放，离车也可能早于恢复成功。回调中新产生的信号留到下次更新。单个回调抛错会被隔离，耗时工作仍会阻塞主线程。此接口不提供指定车、历史清单、完整计数或客户端同步。
+
+### BepInEx 可选接入示例
+
+编译时引用 ShrinkCart.dll，分发时不要附带它。在自己的插件类上声明 `[BepInDependency("AngelcoMilk.ShrinkCart", BepInDependency.DependencyFlags.SoftDependency)]`。初始化时调用 `Connect`，卸载时调用 `Disconnect`，改造完成时按需调用 `AfterConversion`。只需刷新时可以省去订阅。
+
+先按插件元数据排除未安装和 0.3.2，再在独立方法核对接口主版本，最后调用具体功能。避免在必加载类型的字段或方法签名中使用可选类型。以下是可单独编译的接入类。
+
+```csharp
+using System.Runtime.CompilerServices;
+using BepInEx.Bootstrap;
+using ShrinkCart;
+
+internal static class CartIntegration
+{
+    private static bool listening;
+
+    private static bool CanUseV1() =>
+        Chainloader.PluginInfos.TryGetValue("AngelcoMilk.ShrinkCart", out var plugin) &&
+        plugin.Metadata.Version.CompareTo(new System.Version(0, 4, 0)) >= 0 &&
+        HasV1();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool HasV1() => ShrinkCartApi.Version == 1;
+
+    internal static void Connect()
+    {
+        if (!listening && CanUseV1()) listening = SubscribeV1();
+    }
+
+    internal static void Disconnect()
+    {
+        if (!listening) return;
+        UnsubscribeV1();
+        listening = false;
+    }
+
+    internal static void AfterConversion(PhysGrabObject root)
+    {
+        if (CanUseV1()) NotifyV1(root);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool SubscribeV1() => ShrinkCartApi.TrySubscribePresence(OnPresence);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void UnsubscribeV1() => ShrinkCartApi.UnsubscribePresence(OnPresence);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void NotifyV1(PhysGrabObject root)
+    {
+        // 可选优化。即使本次无法刷新，也继续原有玩法，等待下一次真实观察。
+        ShrinkCartApi.Invalidate(root);
+    }
+
+    private static void OnPresence(PhysGrabObject root, bool inCart)
+    {
+        if (ShrinkCartApi.TryGetState(root, out var state))
+            UnityEngine.Debug.Log($"{root.name} inCart={inCart} phase={state.Phase}");
+    }
+}
+```
+
+`Version` 和 `MinorVersion` 是运行时属性，独立于插件版号。v1.x 保留以上签名、参数顺序、枚举编号和语义。调用后续新增能力时再检查最低次版本，未知结果按不操作处理。快照不作为存档格式、内存布局或网络协议。维护者应同时核对 [公开成员清单](../tools/ShrinkCart.BuildTools/PublicApi.v1.txt) 和行为测试。
+
 ## 1. Harmony Hook
 
 每个 patch 类都用 `[PatchFeature]` 标注所属功能、目标方法的调用频率与执行端。
@@ -18,8 +138,8 @@
 所有 patch 都遵守同一约定：
 
 - 只做转发。`ShrinkCartRuntime.Current` 为 `null`（初始化失败或已卸载）时直接放行原版逻辑。
-- 转发调用包在 `try/catch` 中，异常交给 `ShrinkCartRuntime.ReportFailure(feature, context, ex)`，绝不抛回游戏。
-- Prefix 返回 `false` 时 Harmony 仍会执行 Postfix，因此 Prefix 与 Postfix 之间用 `__state` 传递"是否已拦截 / 是否需要处理"。
+- 转发调用包在 `try/catch` 中。核心功能异常交给 `ShrinkCartRuntime.ReportFailure`，生命周期辅助通知失败只记录一次警告。
+- 进车与扫描的 Postfix 用 HarmonyX 的 `__runOriginal` 排除被任一补丁取消的调用。`__state` 传递进车对象记录或扫描前的计时判断。
 - 普通参数按名称绑定到原方法参数（如 `_physGrabObject`）。游戏改了参数名时，构建期校验会报错。
 
 <!-- BEGIN GENERATED: hooks -->
@@ -29,9 +149,11 @@
 | `PhysGrabCart.ObjectsInCart()` | Prefix + Postfix | CartObservation | 每帧 × 每辆车（原版仅在 12 m 内有玩家且计时器到期时每 0.5 秒真正扫描；ShrinkCart 只处理真实扫描） | 所有端调用，仅主机处理 | `PhysGrabCartObjectsInCartPatch` |
 | `PhysGrabCart.Start()` | Postfix | CartObservation | 每辆车生成时一次 | 所有端（登记表是被动的，只有主机侧功能使用） | `PhysGrabCartStartPatch` |
 | `PhysGrabInCart.Add(PhysGrabObject)` | Prefix + Postfix | CartObservation | 每个物理帧 × 车 trigger 内每个未休眠物体（OnTriggerStay） | 仅主机（原版在 OnTriggerStay 中判定 IsMasterClient） | `PhysGrabInCartAddPatch` |
-| `PlayerDeathHead.Revive()` | Prefix | DeadHeadShrink | 每次玩家复活一次 | 所有端调用；只有主机侧死亡头颅功能激活时处理 | `PlayerDeathHeadRevivePatch` |
+| `PlayerDeathHead.Revive()` | Prefix | DeadHeadShrink | 每次玩家复活一次 | 所有端调用，仅主机恢复自有头颅，包括停用后未完成的恢复 | `PlayerDeathHeadRevivePatch` |
 | `ItemValuableBox.Start()` | Postfix | ValuableBoxSupport | 每个代币箱生成时一次 | 所有端（与 PhysGrabObject.Start 互为兜底，取决于两者 Start 的先后顺序） | `ItemValuableBoxStartPatch` |
 | `PhysGrabObject.Start()` | Postfix | ValuableBoxSupport | 每个 PhysGrabObject 生成时一次（非代币箱只做一次组件查找链） | 所有端（客户端也需要控制器接收 ScalerCore 同步） | `PhysGrabObjectStartPatch` |
+| `ValuableObject.Start()` | Postfix | DynamicValuables | 每个贵重物组件开始运行时一次 | 主机只通知已观察过的物理根 | `ValuableObjectStartPatch` |
+| `PhysGrabObject.OnDestroy()` | Prefix | ObjectRetirement | 每个物理根销毁时一次 | 只清理同一组件的本地观测记录 | `PhysGrabObjectDestroyPatch` |
 <!-- END GENERATED: hooks -->
 
 ## 2. 非公开游戏成员（GameAccess）
@@ -69,17 +191,17 @@
 
 ## 3. ScalerCore 契约
 
-最低版本：**ScalerCore 1.1.1**（`package/manifest.json` 依赖 `Vippy-ScalerCore-1.1.1`，`[BepInDependency]` 同样要求 1.1.1）。只有 `ShrinkCart.Scaling.ScalerCoreGateway` 可以调用 `ScaleManager`，这由构建期的分层规则强制。
+最低版本为 **ScalerCore 1.1.2**。`package/manifest.json` 声明 `Vippy-ScalerCore-1.1.2`，`[BepInDependency]` 同样要求 1.1.2。只有 `ShrinkCart.Scaling.ScalerCoreGateway` 可以调用 `ScaleManager`，这由构建期的分层规则强制。
 
 ### 3.1 使用的 API
 
 | API | 用途 |
 |---|---|
-| `ScaleManager.ApplyIfNotScaled(GameObject, ScaleOptions) : bool` | 施加缩放；目标已被缩放时返回 `false`，ShrinkCart 不接管 |
-| `ScaleManager.IsScaled(GameObject) : bool` | 施加前检查是否已有其他来源的缩放 |
-| `ScaleManager.GetController(GameObject) : ScaleController` | 读取 `IsScaled` 与 `CurrentOptions`，用于所有权核对与恢复 |
-| `ScaleManager.UpdateOptions` / `Restore` | 物品、代币箱的恢复 |
-| `ScaleManager.ForceUpdateOptions` / `ForceRestore` | 玩家、死亡头颅的恢复 |
+| `ScaleManager.GetController(GameObject)` | 只读查询和写入前后核验，拒绝重定向到另一个根的控制器 |
+| `ScaleManager.ApplyIfNotScaled(GameObject, ScaleOptions)` | 跳过已有活动缩放的物体。返回成功后还要确认同一控制器上的活动会话和选项 |
+| `ScaleManager.Apply(GameObject, ScaleOptions)` | 只对已确认自有、倍率发生变化的物品使用。相同倍率会切换成恢复 |
+| `ScaleManager.UpdateOptions` 和 `Restore` | 全部四类对象采用相同的锁检查。更新成功后再次核对控制器和主机权限，调用后确认会话退出 |
+| `ScaleManager.ObjectRespawned` | 只清理旧目标。卸载时取消订阅 |
 | `ScaleManager.AllowDeadHeads`（静态） | 只在缩小头颅的那次调用期间临时设为 `true`，`finally` 中还原 |
 | `ScaleManager.NativeSync`（静态） | 只在 ShrinkCart 施加或恢复缩放的那次调用期间临时设为 `false`，`finally` 中还原，所以这些物体不会被原生重生替换 |
 | `ScaleHandlerRegistry.Register(IScaleHandler, Func<GameObject,bool>, int)` | 注册代币箱的空 handler（优先级 -10），让 ScalerCore 认领代币箱 |
@@ -100,13 +222,13 @@
 | `SuppressImpactFlash` / `SuppressCameraShake` | `true` | `true` | `true` | `true` |
 | `RejectExternalApply` | 默认 | 默认 | `false` | `false` |
 | `IgnoreBonkExpand` | 默认 | 默认 | 默认 | `!`「启用玩家受伤后自动恢复」 |
-| 恢复方式 | `UpdateOptions` + `Restore` | 同左 | `ForceUpdateOptions` + `ForceRestore` | 同左 |
+| 恢复方式 | `UpdateOptions` + `Restore` | 同左 | 同左 | 同左 |
 
-恢复前，网关会用 `CurrentOptions` 覆盖 `RestoreSpeed`，并关闭闪光和镜头震动。恢复方式沿用 0.2.x 的实测选择。
+恢复前，网关会用 `CurrentOptions` 覆盖 `RestoreSpeed`，并关闭闪光和镜头震动。构建检查禁止调用绕过外部锁的 `ScaleManager.Force*`。
 
 ### 3.3 ShrinkCart 依赖的 ScalerCore 行为
 
-以下行为已在 1.1.1 中核实（第 1–3、6 条核对 IL，第 4、5 条核对同版本源码）。升级 ScalerCore 时必须重新核对，流程见 [MAINTENANCE.md §5](MAINTENANCE.md#5-依赖更新流程)。
+以下行为以 ScalerCore 1.1.2 的实现为准。升级 ScalerCore 时必须重新核对，流程见 [MAINTENANCE.md §5](MAINTENANCE.md#5-依赖更新流程)。
 
 1. `ApplyIfNotScaled` 在同一调用栈内同步调用 `DispatchShrink`。所以在调用前后临时开关 `AllowDeadHeads` 是有效的。
 2. `DispatchShrink` 先检查 `IsMasterClientOrSingleplayer`，然后读取 `AllowDeadHeads`；它是这个开关的唯一读取者。
@@ -115,15 +237,21 @@
 5. 缩放派发只在主机执行，结果通过 ScalerCore 自己的 RPC 同步到客户端。
 6. `ScaleManager.NativeSync` 只被 `NativeRespawn.Decide` 读取。`Decide` 只在 `DispatchShrink`、`TryNativeRestore`（来自 `DispatchExpand` / `DispatchExpandNow`）和 `TickDeferredRespawn` 中调用。前两者与 `ScaleManager` 的调用在同一调用栈内，开关关闭时判定结果不走重生，并清除延迟重生标记，所以 `TickDeferredRespawn` 也不会替换这个物体。
 
+7. `UpdateOptions` 可能返回 `false`，`Restore` 返回 `void` 且可能静默跳过。正常的 `DispatchExpand` 会同步清除 `IsScaled` 标志，随后继续恢复动画。
+8. ScalerCore 1.1.1 和 1.1.2 没有可用于此处核对的会话唯一标识。记录来自本模组成功的施加操作，参数核对只用于排除后续接管。若外部在两次检查之间用同一个控制器和相同参数瞬间替换会话，无法可靠区分。
+
+1.1.2 的 `GetController` 增加了对 `EnemyParent` 的查找。重复触发时可跳过仍在活动的外部控制器，真实扫描和写入前仍需核验。质量修改和恢复交由 ScalerCore 处理。升级时应核对其他模组修改基础质量后，离车恢复的刚体质量与基础质量是否一致。v1 不暴露控制器、锁和质量写入能力。
+
 ## 4. REPOConfig 与配置文件契约
 
 - 配置文件是 `BepInEx/config/AngelcoMilk.ShrinkCart.cfg`。文件名由插件 GUID `AngelcoMilk.ShrinkCart` 决定，构建期校验禁止修改 GUID。
 - REPOConfig 直接显示 BepInEx 的 section 和 key 名，没有提供显示名的机制，所以键名按配置语言本地化（中文或 English）。
   - 每个配置项有稳定的语言无关 ID（见下表），迁移、测试和文档都使用这个 ID。
   - 切换语言时，旧语言键的值会迁移到新语言键，值不会丢失。
-- `AcceptableValueRange<float>` 显示为滑条，`AcceptableValueList<string>` 显示为下拉框（配置语言）。
+- `AcceptableValueRange<float>` 使用 `REPOConfigStep=0.01` 滑条，`AcceptableValueList<string>` 显示为下拉框（配置语言）。
 - REPOConfig 现在由 `REPOModding` 团队维护（Thunderstore 包 `REPOModding-REPOConfig`，`nickklmao` 的包已弃用）。插件 GUID 仍是 `nickklmao.repoconfig`，`[BepInDependency]` 按这个 GUID 声明。
-- 描述中带 `HideFromREPOConfig` 标签的条目不会在 REPOConfig 中显示（REPOConfig 1.2.7 识别 `HideFromREPOConfig` / `HideREPOConfig`）。schema 版本条目使用这个标签。
+- 安装清单直接列出 `REPOModding-MenuLib-2.7.0`。REPOConfig 1.4.0 已在运行时声明对 `nickklmao.menulib` 2.7.0 的依赖，ShrinkCart 无需引用 MenuLib 的 DLL。
+- 描述中带 `HideFromREPOConfig` 标签的条目不会在 REPOConfig 中显示（REPOConfig 1.4.0 识别 `HideFromREPOConfig` / `HideREPOConfig`）。schema 版本条目使用这个标签。
 - 所有数值在读取和写入时都规整为两位小数，避免滑条的浮点误差（如 `0.3999999`）落盘后破坏 REPOConfig 的精度推断。
 - 在游戏中修改任意配置都会触发 `SettingChanged`：
   - `ModConfig.ScalingConfigVersion` 递增，对象分类缓存里的倍率随之刷新；
@@ -292,7 +420,7 @@
 ### 5.1 生命周期
 
 ```csharp
-enum FeatureId { Core, CartObservation, ItemShrink, CartNestingGuard, EnemyCrush, DeadHeadShrink, PlayerScaling, ValuableBoxSupport }
+enum FeatureId { Core, CartObservation, ItemShrink, CartNestingGuard, EnemyCrush, DeadHeadShrink, PlayerScaling, ValuableBoxSupport, DynamicValuables, ObjectRetirement }
 static class FeatureIds { const int Count; static FeatureId[] DependenciesOf(FeatureId feature); }
 
 enum DeactivateReason { Disabled, AuthorityLost, Unavailable, Shutdown }
@@ -310,6 +438,7 @@ interface IFeature
 sealed class ModLifecycle
 {
     bool IsHost { get; }
+    int ActivityRevision { get; }
     bool IsActive(FeatureId feature);
     bool IsAvailable(FeatureId feature);
     void Register(IFeature feature);
@@ -344,6 +473,12 @@ sealed class Authority { bool IsHost { get; } bool Poll(float unscaledNow); } //
 sealed class ShrinkCartRuntime
 {
     static ShrinkCartRuntime Current { get; set; }   // patch 的唯一入口；null 时 patch 放行原版
+    int MainThreadId { get; }
+    bool AcceptingRequests { get; }
+    InvalidationQueue Invalidations { get; }
+    InvalidateResult RequestRefresh(PhysGrabObject root, ObjectInfo info = null);
+    bool TrySubscribePresence(Action<PhysGrabObject, bool> handler);
+    void UnsubscribePresence(Action<PhysGrabObject, bool> handler);
     CartObservationRouter Router { get; }
     CartRegistry Carts { get; }
     ModLifecycle Lifecycle { get; }
@@ -356,8 +491,11 @@ sealed class ShrinkCartRuntime
 
 sealed class CartObservationRouter
 {
-    bool ShouldBlockTriggerAdd(PhysGrabInCart inCart, PhysGrabObject item);  // PhysGrabInCart.Add 前置
-    void OnTriggerPresence(PhysGrabInCart inCart, PhysGrabObject item);      // PhysGrabInCart.Add 之后
+    CartPresenceObserver Presence { get; set; }  // 无订阅时为 null
+    bool HasGameplay { get; }
+    void SyncRules(ScaleOwnership ownership);
+    bool ShouldBlockTriggerAdd(PhysGrabInCart inCart, PhysGrabObject item, out ObjectInfo observed);  // PhysGrabInCart.Add 前置
+    void OnTriggerPresence(PhysGrabInCart inCart, PhysGrabObject item, ObjectInfo observed);      // PhysGrabInCart.Add 之后
     bool ShouldObserveScan(PhysGrabCart cart);                               // ObjectsInCart 前置：计时器已到期
     void OnScanMaybeCompleted(PhysGrabCart cart);                            // ObjectsInCart 之后：计时器被重置 = 刚完成真实扫描
 }
@@ -368,7 +506,7 @@ sealed class CartObservationRouter
 ```csharp
 sealed class CartRegistry
 {
-    event Action<int, float> CartRemoved;            // (车实例 ID, 时间)；由 Prune 发出
+    event Action<int, float> CartRemoved;            // (车实例 ID, 时间)；由 Prune 或同 ID 的新车登记发出
     Dictionary<int, CartInfo>.ValueCollection All { get; }
     CartInfo GetOrRegister(PhysGrabCart cart);
     void RegisterExisting();                         // 获得主机权限时补登记
@@ -378,12 +516,31 @@ sealed class CartRegistry
 
 sealed class ObjectClassifier
 {
-    ObjectInfo Get(PhysGrabObject item);             // 按实例 ID 缓存，换关清空
+    event Action<ObjectInfo> Retired;
+    InvalidationQueue Invalidations { get; }
+    int Revision { get; }
+    void AdvanceRevision();
+    ObjectInfo GetIdentity(PhysGrabObject item);    // 纯监听只建身份，分类按需读取
+    ObjectInfo Get(PhysGrabObject item);             // 观测时核对根和刚体，换关清空
+    bool TryPeek(GameObject target, out ObjectInfo info);
+    void Forget(GameObject target);
+    void CheckForChanges(ObjectInfo info, float now);
+    void Refresh(ObjectInfo info, float now);
     bool TryGetShrinkFactor(ObjectInfo info, out float factor); // 按 ScalingConfigVersion 刷新
     void Clear();
 }
 
+sealed class InvalidationQueue
+{
+    bool HasWork { get; }
+    bool TryEnqueue(ObjectInfo info, float now);
+    void OnDeferredObservation(ObjectClassifier classifier, ObjectInfo info, float now);
+    void Process(ObjectClassifier classifier, float now);
+    void Clear();
+}
+
 enum ObjectKind { Unsupported, CartLike, DeathHead, Enemy, ShrinkCandidate }
+enum FactStatus { Unclassified, Current, Pending, Stale, Failed }
 ```
 
 ### 5.4 缩放
@@ -394,14 +551,26 @@ enum RestoreResult { Restored, NotOwned, Failed }
 
 sealed class ScalerCoreGateway
 {
-    bool IsScaled(GameObject target);
-    bool IsOurs(GameObject target);                   // 有所有权记录，且 IsScaled 与倍率仍与记录一致
-    bool TryApply(GameObject target, ScaleOptions options, ScaleKind kind); // 成功后登记所有权
-    RestoreResult Restore(GameObject target, float restoreSpeed);           // 只恢复自己的缩放；先释放所有权
-    void Forget(int instanceId);                      // 放弃所有权但不恢复
+    ScaleReading Read(ObjectInfo info);
+    bool WasReleased(OwnedScale owned);
+    OwnedScale TryApply(GameObject target, ScaleOptions options, ScaleKind kind, ObjectInfo subject = null);
+    OwnedScale TryApply(GameObject target, ScaleOptions options, ScaleKind kind, ObjectInfo subject, out ScaleController busy);
+    bool TryChangeFactor(OwnedScale owned, float factor);
+    RestoreResult Restore(OwnedScale owned);
+    void RetryPending(float now);
+    void Forget(OwnedScale owned);
+    void Reset(bool restoreRemaining);
+    void WatchRespawns(Action<GameObject> retire);
+    void StopWatching();
 }
 
-sealed class ScaleOwnership { void Register(GameObject, ScaleKind, float factor); bool TryGet(int id, out OwnedScale owned); void Release(int id); }
+sealed class ScaleOwnership
+{
+    OwnedScale Register(GameObject target, ScaleController controller, ScaleKind kind, ObjectInfo subject);
+    OwnedScale Find(GameObject target);
+    bool Contains(OwnedScale owned);
+    void Release(OwnedScale owned);
+}
 
 static class ValuableBoxSupport
 {
@@ -417,8 +586,9 @@ static class ValuableBoxSupport
 ```csharp
 sealed class PresenceTracker
 {
-    void Track(int id, int cartId, float now);
+    Entry Track(int id, int cartId, float now);
     bool TryMarkSeen(int id, int cartId, float now); // 在场信号；未跟踪时返回 false
+    bool TryMarkSeen(Entry entry, int cartId);       // 已有条目必须仍属于同一跟踪器
     void BeginScan(int cartId);
     void EndScan(int cartId, float now);             // 属于该车但本轮未见 → 开始计离车时间
     void OnCartRemoved(int cartId, float now);
@@ -437,7 +607,14 @@ sealed class PlayerCycle
     void OnApplied(PlayerCycleAction action); void OnRestored(); void OnExternalRestore();
 }
 
-sealed class RetryCooldown { bool IsCooling(int id, float now); void Start(int id, float now, float seconds); void Cancel(int id); void Prune(float now); void Clear(); }
+sealed class RetryCooldown
+{
+    bool IsCooling(int id, float now, object instance = null);
+    void Start(int id, float now, float durationSeconds, object instance = null);
+    void Cancel(int id);
+    void Prune(float now);
+    void Clear();
+}
 ```
 
 ### 5.6 配置门面
@@ -460,10 +637,10 @@ static class ModConfig
 
 | 级别 | 内容 | 示例 |
 |---|---|---|
-| Info | 启动摘要、配置迁移、旧键继承 | `ShrinkCart 0.3.1 loaded: patches 7/7, missing game members 0, config language 中文. All features available.` |
+| Info | 启动摘要、配置迁移、旧键继承 | `ShrinkCart 0.4.0 loaded: patches 9/9, missing game members 0, config language 中文. All features available.` |
 | Info | 有功能不可用时的启动摘要 | `… Unavailable features: EnemyCrush (Game member missing: EnemyHealth.dead); …` |
 | Warning | 游戏成员缺失/类型变化、patch 安装失败、ScalerCore 调用失败（同一问题只打一次）、主机判定失败 | `patch PhysGrabCartStartPatch failed: …` |
 | Error | 功能在运行期异常而被停用（同一功能、同一上下文只打一次，附异常） | `ShrinkCart feature ItemShrink disabled after runtime error in tick: …` |
-| Debug | 开启「启用调试日志」后以 Info 级别、`[debug] ` 前缀输出：缩小/恢复/激活等细节，以及每 10 秒一次的热路径计数 | `[debug] Counters (last 10s): triggerCalls=… triggerFastPath=… scansProcessed=… classified=…` |
+| Debug | 开启「启用调试日志」后以 Info 级别、`[debug] ` 前缀输出：缩小/恢复/激活等细节，以及每 10 秒一次的热路径计数 | `[debug] Counters (last 10s): triggerCalls=… triggerFastPath=… scansProcessed=… classified=… invalidated=… coalesced=… queueFull=…` |
 
 热路径计数的预期见 [ARCHITECTURE.md §9](ARCHITECTURE.md#9-hook-频率与开销预算)。

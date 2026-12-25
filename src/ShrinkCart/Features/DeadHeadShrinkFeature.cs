@@ -7,6 +7,7 @@ using ShrinkCart.Domain;
 using ShrinkCart.Game;
 using ShrinkCart.Scaling;
 using UnityEngine;
+using OwnedScale = ShrinkCart.Scaling.ScaleOwnership.OwnedScale;
 
 namespace ShrinkCart.Features
 {
@@ -17,6 +18,7 @@ namespace ShrinkCart.Features
     internal sealed class DeadHeadShrinkFeature : IFeature
     {
         private readonly CartRegistry _carts;
+        private readonly ObjectClassifier _classifier;
         private readonly ScalerCoreGateway _scaling;
         private readonly PresenceTracker _presence = new PresenceTracker();
         private readonly Dictionary<int, TrackedHead> _heads = new Dictionary<int, TrackedHead>();
@@ -25,9 +27,10 @@ namespace ShrinkCart.Features
         private float _nextMaintenance;
         private bool _active;
 
-        internal DeadHeadShrinkFeature(CartRegistry carts, ScalerCoreGateway scaling)
+        internal DeadHeadShrinkFeature(CartRegistry carts, ObjectClassifier classifier, ScalerCoreGateway scaling)
         {
             _carts = carts;
+            _classifier = classifier;
             _scaling = scaling;
         }
 
@@ -51,6 +54,7 @@ namespace ShrinkCart.Features
             }
             else
             {
+                _scaling.RequirePendingRestores(heads: true);
                 RestoreAll("deactivate " + reason);
             }
 
@@ -62,9 +66,9 @@ namespace ShrinkCart.Features
             RestoreAll("level change");
         }
 
-        internal bool TryMarkSeen(int id, int cartId, float now)
+        internal bool TryMarkSeen(ObjectInfo info, int cartId)
         {
-            return _active && _presence.TryMarkSeen(id, cartId, now);
+            return _active && _presence.TryMarkSeen(info.ScalePresence, cartId);
         }
 
         internal void BeginScan(int cartId)
@@ -91,28 +95,24 @@ namespace ShrinkCart.Features
             }
 
             PlayerDeathHead head = info.Head;
-            if (head == null || !GameAccess.IsHeadTriggered(head) || GameAccess.HeadPhysGrabObject(head) != item)
+            if (head == null || !GameAccess.IsHeadTriggered(head) || GameAccess.HeadPhysGrabObject(head) != item ||
+                GameAccess.IsHeadInExtractionPoint(head) || GameAccess.IsHeadInTruck(head))
             {
                 return;
             }
 
             GameObject target = item.gameObject;
-            if (_scaling.IsScaled(target))
-            {
-                ModLog.Debug("Skipped death head cart shrink because another scale session is active: " + target.name);
-                return;
-            }
-
             ScaleOptions options = ScaleOptionsFactory.ForDeadHead();
-            if (!_scaling.TryApply(target, options, ScaleKind.DeadHead))
+            OwnedScale owned = _scaling.TryResumeExit(info, ScaleKind.DeadHead) ??
+                _scaling.TryApply(target, options, ScaleKind.DeadHead, info);
+            if (owned == null)
             {
-                ModLog.Debug("ScalerCore rejected death head cart shrink: " + target.name);
                 return;
             }
 
             bool wasEmpty = _heads.Count == 0;
-            _heads[info.Id] = new TrackedHead(target, head);
-            _presence.Track(info.Id, cartId, now);
+            _heads[info.TrackingId] = new TrackedHead(owned, head);
+            info.ScalePresence = _presence.Track(info.TrackingId, cartId, now);
             if (wasEmpty)
             {
                 _nextMaintenance = Math.Min(_nextMaintenance, now + CurrentInterval());
@@ -124,7 +124,8 @@ namespace ShrinkCart.Features
         /// <summary>PlayerDeathHead.Revive 之前调用：复活前先恢复原尺寸。</summary>
         internal void RestoreBeforeRevive(PlayerDeathHead head)
         {
-            if (!_active || head == null)
+            // 功能停用不应取消旧会话的恢复。没有任何待办时，客户端和默认关闭场景直接返回。
+            if ((_heads.Count == 0 && !_scaling.HasPendingRestores) || head == null)
             {
                 return;
             }
@@ -135,11 +136,31 @@ namespace ShrinkCart.Features
                 return;
             }
 
-            int id = item.gameObject.GetInstanceID();
-            if (_heads.ContainsKey(id))
+            // 头颅组件可能已替换，只有当前物理根实际关联的头颅才能触发恢复。
+            if (!_classifier.TryPeek(item.gameObject, out ObjectInfo info) || !info.Matches(item) ||
+                !ReferenceEquals(ObjectClassifier.FindDeathHead(item), head)) return;
+            if (_heads.ContainsKey(info.TrackingId))
             {
-                Restore(id, "before revive");
+                Restore(info.TrackingId, "before revive");
             }
+            else
+            {
+                _scaling.RestorePendingHead(info);
+            }
+        }
+
+        internal void Reconcile(ObjectInfo info)
+        {
+            if (_heads.TryGetValue(info.TrackingId, out TrackedHead tracked) &&
+                (info.Kind != ObjectKind.DeathHead || !ReferenceEquals(info.Head, tracked.Head)))
+            {
+                Restore(info.TrackingId, "role changed");
+            }
+        }
+
+        internal void Retire(ObjectInfo info)
+        {
+            Drop(info.TrackingId);
         }
 
         public void Tick(float now)
@@ -151,7 +172,7 @@ namespace ShrinkCart.Features
                 _presence.CollectDue(now, debounce, _due);
                 for (int i = 0; i < _due.Count; i++)
                 {
-                    Restore(_due[i], "left cart");
+                    Restore(_due[i], "left cart", leavingCart: true);
                 }
             }
 
@@ -176,17 +197,21 @@ namespace ShrinkCart.Features
             for (int i = 0; i < _ids.Count; i++)
             {
                 int id = _ids[i];
-                TrackedHead tracked = _heads[id];
-                if (tracked.Target == null || tracked.Head == null)
+                if (!_heads.TryGetValue(id, out TrackedHead tracked))
+                {
+                    continue;
+                }
+
+                if (!tracked.Owned.Subject.IsLive)
                 {
                     Drop(id);
                 }
-                else if (!_scaling.IsOurs(tracked.Target))
+                else if (_scaling.WasReleased(tracked.Owned))
                 {
                     ModLog.Debug("Death head scale was released outside ShrinkCart: " + tracked.Target.name);
                     Drop(id);
                 }
-                else if (!GameAccess.IsHeadTriggered(tracked.Head) ||
+                else if (tracked.Head == null || !GameAccess.IsHeadTriggered(tracked.Head) ||
                          GameAccess.IsHeadInExtractionPoint(tracked.Head) ||
                          GameAccess.IsHeadInTruck(tracked.Head))
                 {
@@ -204,7 +229,7 @@ namespace ShrinkCart.Features
                 ModConfig.SafeMaximumItemScanIntervalSeconds());
         }
 
-        private void Restore(int id, string reason)
+        private void Restore(int id, string reason, bool leavingCart = false)
         {
             _presence.Remove(id);
             if (!_heads.TryGetValue(id, out TrackedHead tracked))
@@ -213,13 +238,7 @@ namespace ShrinkCart.Features
             }
 
             _heads.Remove(id);
-            if (tracked.Target == null)
-            {
-                _scaling.Forget(id);
-                return;
-            }
-
-            if (_scaling.Restore(tracked.Target, ModConfig.SafeRestoreScaleSpeed()) == RestoreResult.Restored)
+            if (_scaling.Restore(tracked.Owned, leavingCart) == RestoreResult.Restored)
             {
                 ModLog.Debug("Restored death head " + tracked.Target.name + " reason=" + reason);
             }
@@ -227,9 +246,12 @@ namespace ShrinkCart.Features
 
         private void Drop(int id)
         {
-            _heads.Remove(id);
-            _presence.Remove(id);
-            _scaling.Forget(id);
+            if (_heads.TryGetValue(id, out TrackedHead tracked))
+            {
+                _heads.Remove(id);
+                _presence.Remove(id);
+                _scaling.Forget(tracked.Owned);
+            }
         }
 
         private void RestoreAll(string reason)
@@ -251,9 +273,9 @@ namespace ShrinkCart.Features
 
         private void ForgetAll()
         {
-            foreach (int id in _heads.Keys)
+            foreach (TrackedHead tracked in _heads.Values)
             {
-                _scaling.Forget(id);
+                _scaling.Forget(tracked.Owned);
             }
 
             _heads.Clear();
@@ -267,13 +289,15 @@ namespace ShrinkCart.Features
 
         private sealed class TrackedHead
         {
-            internal TrackedHead(GameObject target, PlayerDeathHead head)
+            internal TrackedHead(OwnedScale owned, PlayerDeathHead head)
             {
-                Target = target;
+                Owned = owned;
                 Head = head;
             }
 
-            internal GameObject Target { get; }
+            internal OwnedScale Owned { get; }
+
+            internal GameObject Target => Owned.Target;
 
             internal PlayerDeathHead Head { get; }
         }

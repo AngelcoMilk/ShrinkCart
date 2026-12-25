@@ -5,19 +5,32 @@ namespace ShrinkCart.Domain
     /// <summary>按实例 ID 记录"在某时刻之前不要再处理"的冷却表（重缩冷却、秒杀重试冷却）。</summary>
     internal sealed class RetryCooldown
     {
-        private readonly Dictionary<int, float> _until = new Dictionary<int, float>();
+        // 物品传入独立观测键。直接使用可复用的游戏 ID 时还要核对对应实例。
+        private readonly Dictionary<int, Entry> _until = new Dictionary<int, Entry>();
         private readonly List<int> _expired = new List<int>(8);
+
+        private readonly struct Entry
+        {
+            internal Entry(float until, object instance)
+            {
+                Until = until;
+                Instance = instance;
+            }
+
+            internal readonly float Until;
+            internal readonly object Instance;
+        }
 
         internal int Count => _until.Count;
 
-        internal bool IsCooling(int id, float now)
+        internal bool IsCooling(int id, float now, object instance = null)
         {
-            if (!_until.TryGetValue(id, out float until))
+            if (!_until.TryGetValue(id, out Entry entry))
             {
                 return false;
             }
 
-            if (now < until)
+            if (now < entry.Until && ReferenceEquals(entry.Instance, instance))
             {
                 return true;
             }
@@ -26,9 +39,9 @@ namespace ShrinkCart.Domain
             return false;
         }
 
-        internal void Start(int id, float now, float durationSeconds)
+        internal void Start(int id, float now, float durationSeconds, object instance = null)
         {
-            _until[id] = now + durationSeconds;
+            _until[id] = new Entry(now + durationSeconds, instance);
         }
 
         internal void Cancel(int id)
@@ -45,9 +58,9 @@ namespace ShrinkCart.Domain
             }
 
             _expired.Clear();
-            foreach (KeyValuePair<int, float> pair in _until)
+            foreach (KeyValuePair<int, Entry> pair in _until)
             {
-                if (now >= pair.Value)
+                if (now >= pair.Value.Until)
                 {
                     _expired.Add(pair.Key);
                 }

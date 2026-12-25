@@ -10,6 +10,7 @@ namespace ShrinkCart.Core
     internal sealed class FeatureAvailability
     {
         private readonly List<string>[] _problems = new List<string>[FeatureIds.Count];
+        private readonly bool[] _unavailable = new bool[FeatureIds.Count];
 
         internal void MarkUnavailable(FeatureId feature, string reason)
         {
@@ -18,6 +19,7 @@ namespace ShrinkCart.Core
             {
                 problems = new List<string>();
                 _problems[(int)feature] = problems;
+                Disable(feature);
             }
 
             if (!problems.Contains(reason))
@@ -26,23 +28,20 @@ namespace ShrinkCart.Core
             }
         }
 
-        internal bool IsAvailable(FeatureId feature)
-        {
-            if (HasProblems(feature))
-            {
-                return false;
-            }
+        internal bool IsAvailable(FeatureId feature) => !_unavailable[(int)feature];
 
-            FeatureId[] dependencies = FeatureIds.DependenciesOf(feature);
-            for (int i = 0; i < dependencies.Length; i++)
+        // 不可用状态在本次加载内不会撤销。只在首次失败时传播依赖，避免每帧重复遍历。
+        private void Disable(FeatureId feature)
+        {
+            if (_unavailable[(int)feature]) return;
+            _unavailable[(int)feature] = true;
+            for (int i = 0; i < FeatureIds.Count; i++)
             {
-                if (HasProblems(dependencies[i]))
+                foreach (FeatureId dependency in FeatureIds.DependenciesOf((FeatureId)i))
                 {
-                    return false;
+                    if (dependency == feature) Disable((FeatureId)i);
                 }
             }
-
-            return true;
         }
 
         /// <summary>启动摘要：列出不可用的功能及原因；全部可用时返回 "all features available"。</summary>
@@ -66,12 +65,6 @@ namespace ShrinkCart.Core
             }
 
             return builder == null ? "All features available." : builder.ToString();
-        }
-
-        private bool HasProblems(FeatureId feature)
-        {
-            List<string> problems = _problems[(int)feature];
-            return problems != null && problems.Count > 0;
         }
     }
 }

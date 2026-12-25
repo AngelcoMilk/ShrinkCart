@@ -12,6 +12,9 @@ namespace ShrinkCart.Core
         internal static int TriggerFastPath;
         internal static int ScansProcessed;
         internal static int Classifications;
+        internal static int Invalidations;
+        internal static int Coalesced;
+        internal static int QueueFull;
 
         private static float _nextReportTime;
 
@@ -23,13 +26,16 @@ namespace ShrinkCart.Core
             }
 
             _nextReportTime = now + ReportIntervalSeconds;
-            if (ModLog.DebugEnabled && (TriggerCalls != 0 || ScansProcessed != 0 || Classifications != 0))
+            if (ModLog.DebugEnabled && (TriggerCalls != 0 || ScansProcessed != 0 || Classifications != 0 || Invalidations != 0))
             {
                 ModLog.Debug(
                     "Counters (last " + ReportIntervalSeconds + "s): triggerCalls=" + TriggerCalls +
                     " triggerFastPath=" + TriggerFastPath +
                     " scansProcessed=" + ScansProcessed +
-                    " classified=" + Classifications);
+                    " classified=" + Classifications +
+                    " invalidated=" + Invalidations +
+                    " coalesced=" + Coalesced +
+                    " queueFull=" + QueueFull);
             }
 
             Reset();
@@ -41,6 +47,9 @@ namespace ShrinkCart.Core
             TriggerFastPath = 0;
             ScansProcessed = 0;
             Classifications = 0;
+            Invalidations = 0;
+            Coalesced = 0;
+            QueueFull = 0;
         }
     }
 }

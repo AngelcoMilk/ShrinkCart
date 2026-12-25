@@ -7,7 +7,7 @@
 
 <br>
 
-适配 R.E.P.O. v0.5.0 的购物车缩小搬运模组——物品进车自动缩小，离车恢复原尺寸
+适配 R.E.P.O. v0.5.4 的购物车缩小搬运模组——物品进车自动缩小，离车恢复原尺寸
 
 <blockquote>
 ShrinkCart 会在物品放入 C.A.R.T / 购物车后自动缩小，方便搬运；物品真正离开购物车后会恢复原尺寸<br><br>
@@ -19,13 +19,13 @@ ShrinkCart 会在物品放入 C.A.R.T / 购物车后自动缩小，方便搬运�
 
 **购物车缩小搬运**
 
-- 支持的物品放入 C.A.R.T / 购物车后自动缩小，拿出并离车后恢复
+- 支持的物品放入 C.A.R.T / 购物车后自动缩小（默认同步减轻重量，可在配置中关闭），拿出并离车后恢复
 - 缩放由 [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) 提供
 
 **可配置物品缩放**
 
 - 枪、血包、近战、手雷、工具、无人机、宝珠、升级、追踪器、地雷等商店购买类实用品默认保持原尺寸，不影响战斗、治疗和工具使用
-- 敌人球和钱袋使用独立倍率
+- 敌人球、钱袋与代币/外观箱使用独立倍率
 - 普通非贵重物默认不缩小
 
 **玩家缩放**
@@ -35,12 +35,12 @@ ShrinkCart 会在物品放入 C.A.R.T / 购物车后自动缩小，方便搬运�
 
 **敌人进车秒杀**
 
-- 默认开启，进车的敌人立刻死亡
+- 默认开启。每只活着进车的敌人都会单独判定（重生后也会再次生效）；伤害按游戏原版流程结算，带减伤或免伤的敌人可能存活
 
 **主机决策 + [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) 同步**
 
 - 多人游戏中只有主机/单人执行缩小和恢复决策
-- 最终大小由 [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) 同步给客户端
+- 最终大小由 [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) 同步给安装了 ScalerCore 的客户端
 
 ---
 
@@ -115,11 +115,11 @@ ShrinkCart 会在物品放入 C.A.R.T / 购物车后自动缩小，方便搬运�
 
 ## 安装
 
-**推荐**：通过 Thunderstore Mod Manager / r2modman 安装（依赖 `BepInEx-BepInExPack-5.4.2305`、[Vippy-ScalerCore-1.1.1](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/)、`REPOModding-REPOConfig-1.2.7`）
+**推荐**：通过 Thunderstore Mod Manager / r2modman 安装，管理器会自动安装以下四项依赖：[BepInEx-BepInExPack-5.4.2305](https://thunderstore.io/c/repo/p/BepInEx/BepInExPack/)、[Vippy-ScalerCore-1.1.2](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/)、[REPOModding-REPOConfig-1.4.0](https://thunderstore.io/c/repo/p/REPOModding/REPOConfig/)、[REPOModding-MenuLib-2.7.0](https://thunderstore.io/c/repo/p/REPOModding/MenuLib/)（MenuLib 也是 REPOConfig 所需的依赖，已装有该版本无需重复安装）。
 
 **手动安装**：
 
-1. 安装 BepInEx 5 及上述依赖
+1. 安装或更新上述四项依赖（**ScalerCore 最低要求 1.1.2、REPOConfig 最低要求 1.4.0**，低于下限时 ShrinkCart 不会加载）
 2. 将 ShrinkCart.dll 放入 BepInEx/plugins/ShrinkCart/
 3. 启动游戏
 
@@ -127,7 +127,7 @@ ShrinkCart 会在物品放入 C.A.R.T / 购物车后自动缩小，方便搬运�
 
 ## 联机说明
 
-> **Host 必须安装**，客户端推荐安装，全员安装时体验最一致
+> **Host 必须安装**；客户端至少需安装 ScalerCore 才能看到同步后的缩放，全员安装 ShrinkCart 时体验最一致
 
 ---
 
@@ -225,6 +225,10 @@ Berserker 敌人球倍率 = 0.45
 
 `BepInEx` · `Harmony` · `ScalerCore` · `REPOConfig` · `Thunderstore`
 
+---
+
+<sub>模组作者参考：0.4.0 新增了公开接口 [ShrinkCartApi v1](https://github.com/AngelcoMilk/ShrinkCart/blob/main/docs/INTERFACES.md#shrinkcartapi-v1)，供其他模组按需做兼容适配（不授权强制控制）。接口会尽量维护，但不保证在各类第三方模组上的最终兼容效果。</sub>
+
 </details>
 
 ---
@@ -234,7 +238,7 @@ Berserker 敌人球倍率 = 0.45
 
 <br>
 
-A cart-scaling hauling mod for R.E.P.O. v0.5.0 — items shrink automatically when placed into the cart and restore to full size after leaving
+A cart-scaling hauling mod for R.E.P.O. v0.5.4 — items shrink automatically when placed into the cart and restore to full size after leaving
 
 <blockquote>
 ShrinkCart shrinks supported objects when placed into a C.A.R.T. / shopping cart and restores them after they truly leave<br><br>
@@ -247,7 +251,7 @@ ScalerCore handles the actual scaling; ShrinkCart manages cart triggers, categor
 
 **Cart Shrink Hauling**
 
-- Supported objects shrink when placed into a C.A.R.T. / shopping cart and restore after leaving
+- Supported objects shrink when placed into a C.A.R.T. / shopping cart (mass scales down by default, configurable) and restore after leaving
 - [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) handles the scaling. This mod watches one thing: item enters the cart? Shrink. Leaves for real? Restore.
 
 **Configurable Item Scaling**
@@ -264,12 +268,12 @@ ScalerCore handles the actual scaling; ShrinkCart manages cart triggers, categor
 
 **Enemy Instant Kill in Cart**
 
-- On by default — enemies die when entering a cart
+- On by default. Each living enemy entering a cart is checked individually (including after respawn); damage goes through the game's normal damage flow, so damage resistance or immunity can keep an enemy alive
 
 **Host Decisions + [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) Sync**
 
 - In multiplayer, only the host / singleplayer side decides shrink and restore
-- [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) syncs the final size to all clients
+- [ScalerCore](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/) syncs the final size to clients running ScalerCore
 
 ---
 
@@ -344,11 +348,11 @@ Configuration is provided through REPOConfig. Switch to English in the "Language
 
 ## Installation
 
-**Recommended**: Install via Thunderstore Mod Manager / r2modman (requires `BepInEx-BepInExPack-5.4.2305`, [Vippy-ScalerCore-1.1.1](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/), `REPOModding-REPOConfig-1.2.7`)
+**Recommended**: Install via Thunderstore Mod Manager / r2modman, which automatically installs [BepInEx-BepInExPack-5.4.2305](https://thunderstore.io/c/repo/p/BepInEx/BepInExPack/), [Vippy-ScalerCore-1.1.2](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/), [REPOModding-REPOConfig-1.4.0](https://thunderstore.io/c/repo/p/REPOModding/REPOConfig/), and [REPOModding-MenuLib-2.7.0](https://thunderstore.io/c/repo/p/REPOModding/MenuLib/) (MenuLib is also required by REPOConfig — no need to install it twice if you already have that version).
 
 **Manual**:
 
-1. Install BepInEx 5 and the dependencies above
+1. Install or update the four dependencies listed above (**ScalerCore 1.1.2+ and REPOConfig 1.4.0+ are required**; ShrinkCart will not load below those versions)
 2. Place ShrinkCart.dll in BepInEx/plugins/ShrinkCart/
 3. Launch the game
 
@@ -356,7 +360,7 @@ Config file: `BepInEx/config/AngelcoMilk.ShrinkCart.cfg`
 
 ## Multiplayer
 
-> **Host must install**; clients are recommended for the most consistent experience
+> **Host must install**; clients need at least ScalerCore to see synced scaling, and having everyone install ShrinkCart gives the most consistent experience
 
 ---
 
@@ -453,5 +457,9 @@ Over 100,000 downloads — thank you for the trust and community support (◍•
 Found an issue? Open one on [GitHub](https://github.com/AngelcoMilk/ShrinkCart/issues) — this mod is actively maintained
 
 `BepInEx` · `Harmony` · `ScalerCore` · `REPOConfig` · `Thunderstore`
+
+---
+
+<sub>For mod authors: 0.4.0 adds a public API ([ShrinkCartApi v1](https://github.com/AngelcoMilk/ShrinkCart/blob/main/docs/INTERFACES.md#shrinkcartapi-v1)) for optional compatibility integration (no forced control). It will be maintained on a best-effort basis, without guaranteeing final compatibility across all third-party mods.</sub>
 
 </details>

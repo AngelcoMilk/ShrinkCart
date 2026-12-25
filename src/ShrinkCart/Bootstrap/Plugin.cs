@@ -15,8 +15,8 @@ namespace ShrinkCart
     /// 任一步骤抛出异常时插件保持停用（所有 patch 在 Current 为 null 时直接放行原版逻辑）。
     /// </summary>
     [BepInPlugin(MyPluginInfo.PLUGIN_GUID, MyPluginInfo.PLUGIN_NAME, MyPluginInfo.PLUGIN_VERSION)]
-    [BepInDependency("Vippy.ScalerCore", "1.1.1")]
-    [BepInDependency("nickklmao.repoconfig", BepInDependency.DependencyFlags.HardDependency)]
+    [BepInDependency("Vippy.ScalerCore", "1.1.2")]
+    [BepInDependency("nickklmao.repoconfig", "1.4.0")]
     public sealed class Plugin : BaseUnityPlugin
     {
         private Harmony _harmony;
@@ -47,6 +47,11 @@ namespace ShrinkCart
             catch (Exception ex)
             {
                 ShrinkCartRuntime.Current = null;
+                if (_runtime != null)
+                {
+                    _runtime.Shutdown(Time.time);
+                }
+
                 _runtime = null;
                 ModLog.Error("ShrinkCart failed to initialize and stays inactive: " + ex);
             }
@@ -62,17 +67,22 @@ namespace ShrinkCart
 
         private void OnDestroy()
         {
-            if (_runtime != null)
+            try
             {
-                _runtime.Shutdown(Time.time);
-                _runtime = null;
+                if (_runtime != null)
+                {
+                    _runtime.Shutdown(Time.time);
+                }
             }
-
-            ShrinkCartRuntime.Current = null;
-            if (_harmony != null)
+            finally
             {
-                _harmony.UnpatchSelf();
-                _harmony = null;
+                _runtime = null;
+                ShrinkCartRuntime.Current = null;
+                if (_harmony != null)
+                {
+                    _harmony.UnpatchSelf();
+                    _harmony = null;
+                }
             }
         }
     }

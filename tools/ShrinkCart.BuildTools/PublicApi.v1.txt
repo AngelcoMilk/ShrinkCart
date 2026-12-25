@@ -1,0 +1,32 @@
+# Check against the compiled DLL. Review additions explicitly. Do not remove or renumber v1 members.
+assembly ShrinkCart
+static class ShrinkCart.ShrinkCartApi
+static System.Int32 ShrinkCart.ShrinkCartApi.Version { get; }
+static System.Int32 ShrinkCart.ShrinkCartApi.MinorVersion { get; }
+static System.Boolean ShrinkCart.ShrinkCartApi.TryGetState(PhysGrabObject root, out ShrinkCart.ShrinkCartState& state)
+static ShrinkCart.InvalidateResult ShrinkCart.ShrinkCartApi.Invalidate(PhysGrabObject root)
+static System.Boolean ShrinkCart.ShrinkCartApi.TrySubscribePresence(System.Action`2<PhysGrabObject,System.Boolean> handler)
+static System.Void ShrinkCart.ShrinkCartApi.UnsubscribePresence(System.Action`2<PhysGrabObject,System.Boolean> handler)
+
+readonly struct ShrinkCart.ShrinkCartState
+ShrinkCart.ShrinkCartStatus ShrinkCart.ShrinkCartState.Status { get; }
+ShrinkCart.ShrinkCartClassificationStatus ShrinkCart.ShrinkCartState.ClassificationStatus { get; }
+ShrinkCart.ShrinkCartKind ShrinkCart.ShrinkCartState.Kind { get; }
+ShrinkCart.ShrinkCartPhase ShrinkCart.ShrinkCartState.Phase { get; }
+System.Boolean ShrinkCart.ShrinkCartState.IsAuthoritative { get; }
+System.Boolean ShrinkCart.ShrinkCartState.HasController { get; }
+System.Single ShrinkCart.ShrinkCartState.ActiveFactor { get; }
+
+enum ShrinkCart.InvalidateResult : System.Int32 { Unavailable=0, Accepted=1, Ignored=2, RetryLater=3, InvalidRoot=4, NotHost=5, WrongThread=6 }
+enum ShrinkCart.ShrinkCartStatus : System.Int32 { Unavailable=0, Ok=1, WrongThread=2, InvalidRoot=3, NotObserved=4, Stale=5, ReadFailed=6 }
+enum ShrinkCart.ShrinkCartClassificationStatus : System.Int32 { Unknown=0, Current=1, Pending=2, Stale=3, Failed=4, Unclassified=5 }
+enum ShrinkCart.ShrinkCartKind : System.Int32 { Unknown=0, Unsupported=1, Item=2, CartLike=3, DeathHead=4, Enemy=5 }
+enum ShrinkCart.ShrinkCartPhase : System.Int32 { Unknown=0, Observed=1, ActiveOwned=2, ExternalOwned=3, RecoveryPending=4 }
+
+# BepInEx entry point and generated metadata
+class ShrinkCart.Plugin
+System.Void ShrinkCart.Plugin..ctor()
+static class ShrinkCart.MyPluginInfo
+const System.String ShrinkCart.MyPluginInfo.PLUGIN_GUID
+const System.String ShrinkCart.MyPluginInfo.PLUGIN_NAME
+const System.String ShrinkCart.MyPluginInfo.PLUGIN_VERSION

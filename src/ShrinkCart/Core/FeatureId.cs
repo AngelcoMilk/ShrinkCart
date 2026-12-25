@@ -19,12 +19,18 @@ namespace ShrinkCart.Core
         PlayerScaling = 6,
 
         /// <summary>代币箱/外观箱的 ScalerCore 控制器支持（所有端运行，不受主机权限控制）。</summary>
-        ValuableBoxSupport = 7
+        ValuableBoxSupport = 7,
+
+        // 自动感知贵重物组件的变化。此钩子失效不影响普通物品或显式刷新。
+        DynamicValuables = 8,
+
+        // 根销毁和贵重物启动是两条独立的可选通知路径。
+        ObjectRetirement = 9
     }
 
     internal static class FeatureIds
     {
-        internal const int Count = 8;
+        internal const int Count = 10;
 
         private static readonly FeatureId[] None = new FeatureId[0];
         private static readonly FeatureId[] CoreOnly = { FeatureId.Core };

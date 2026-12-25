@@ -2,6 +2,7 @@ using System;
 using HarmonyLib;
 using ShrinkCart.Bootstrap;
 using ShrinkCart.Core;
+using ShrinkCart.Game;
 
 namespace ShrinkCart.Patches
 {
@@ -15,9 +16,9 @@ namespace ShrinkCart.Patches
     [HarmonyPatch(typeof(PhysGrabInCart), nameof(PhysGrabInCart.Add))]
     internal static class PhysGrabInCartAddPatch
     {
-        private static bool Prefix(PhysGrabInCart __instance, PhysGrabObject _physGrabObject, out bool __state)
+        private static bool Prefix(PhysGrabInCart __instance, PhysGrabObject _physGrabObject, out ObjectInfo __state)
         {
-            __state = false;
+            __state = null;
             ShrinkCartRuntime runtime = ShrinkCartRuntime.Current;
             if (runtime == null)
             {
@@ -26,28 +27,28 @@ namespace ShrinkCart.Patches
 
             try
             {
-                __state = runtime.Router.ShouldBlockTriggerAdd(__instance, _physGrabObject);
+                return !runtime.Router.ShouldBlockTriggerAdd(__instance, _physGrabObject, out __state);
             }
             catch (Exception ex)
             {
                 runtime.ReportFailure(FeatureId.CartNestingGuard, "PhysGrabInCart.Add prefix", ex);
             }
 
-            return !__state;
+            return true;
         }
 
-        // Prefix 返回 false 时 Harmony 仍会执行 Postfix，因此用 __state 区分被拦截的调用。
-        private static void Postfix(PhysGrabInCart __instance, PhysGrabObject _physGrabObject, bool __state)
+        // 被任一 Prefix 拦下都不构成进车信号。复用前置检查的记录，避免重复查找。
+        private static void Postfix(PhysGrabInCart __instance, PhysGrabObject _physGrabObject, ObjectInfo __state, bool __runOriginal)
         {
             ShrinkCartRuntime runtime = ShrinkCartRuntime.Current;
-            if (__state || runtime == null)
+            if (!__runOriginal || runtime == null)
             {
                 return;
             }
 
             try
             {
-                runtime.Router.OnTriggerPresence(__instance, _physGrabObject);
+                runtime.Router.OnTriggerPresence(__instance, _physGrabObject, __state);
             }
             catch (Exception ex)
             {
@@ -108,10 +109,10 @@ namespace ShrinkCart.Patches
             }
         }
 
-        private static void Postfix(PhysGrabCart __instance, bool __state)
+        private static void Postfix(PhysGrabCart __instance, bool __state, bool __runOriginal)
         {
             ShrinkCartRuntime runtime = ShrinkCartRuntime.Current;
-            if (!__state || runtime == null)
+            if (!__runOriginal || !__state || runtime == null)
             {
                 return;
             }

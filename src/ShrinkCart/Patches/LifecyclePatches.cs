@@ -35,7 +35,7 @@ namespace ShrinkCart.Patches
     [PatchFeature(
         FeatureId.DeadHeadShrink,
         Frequency = "每次玩家复活一次",
-        Side = "所有端调用；只有主机侧死亡头颅功能激活时处理")]
+        Side = "所有端调用，仅主机恢复自有头颅，包括停用后未完成的恢复")]
     [HarmonyPatch(typeof(PlayerDeathHead), nameof(PlayerDeathHead.Revive))]
     internal static class PlayerDeathHeadRevivePatch
     {

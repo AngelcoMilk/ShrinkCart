@@ -8,6 +8,18 @@ namespace ShrinkCart.Tests.Config
 {
     public sealed class ConfigSchemaTests
     {
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SliderStepMatchesStoredPrecisionInBothLanguages(bool english)
+        {
+            foreach (ConfigKeyDefinition definition in ConfigSchema.All)
+            {
+                var tags = definition.CreateDescription(english).Tags;
+                bool hasStep = tags.Contains("REPOConfigStep=0.01");
+                Assert.That(hasStep, Is.EqualTo(definition.ValueType == typeof(float)), definition.Id);
+            }
+        }
+
         [Test]
         public void IdsAreUnique()
         {

@@ -91,18 +91,24 @@ namespace ShrinkCart.Features
             }
 
             int id = player.GetInstanceID();
-            if (!_players.TryGetValue(id, out PlayerEntry entry))
+            if (!_players.TryGetValue(id, out PlayerEntry entry) || !ReferenceEquals(entry.Player, player))
             {
+                if (entry != null)
+                {
+                    _scaling.Forget(entry.Owned);
+                }
+
                 entry = new PlayerEntry(player);
                 _players[id] = entry;
             }
 
             GameObject target = player.gameObject;
-            if (entry.Cycle.State != PlayerScaleState.Normal && !_scaling.IsOurs(target))
+            if (entry.Cycle.State != PlayerScaleState.Normal && _scaling.WasReleased(entry.Owned))
             {
                 // 受伤/碰撞恢复或其他来源接管：视为已恢复，循环照常推进。
                 entry.Cycle.OnExternalRestore();
-                _scaling.Forget(entry.TargetId);
+                _scaling.Forget(entry.Owned);
+                entry.Owned = null;
                 ModLog.Debug("Player scale was released outside ShrinkCart: " + player.name + " nextIsGrow=" + entry.Cycle.NextIsGrow);
             }
 
@@ -111,14 +117,16 @@ namespace ShrinkCart.Features
             switch (action)
             {
                 case PlayerCycleAction.Restore:
-                    RestoreResult result = _scaling.Restore(target, ModConfig.SafeRestoreScaleSpeed());
+                    RestoreResult result = _scaling.Restore(entry.Owned);
                     if (result == RestoreResult.Restored)
                     {
+                        entry.Owned = null;
                         entry.Cycle.OnRestored();
                         ModLog.Debug("Restored player after standing in cart center: " + player.name + " nextIsGrow=" + entry.Cycle.NextIsGrow);
                     }
                     else if (result == RestoreResult.NotOwned)
                     {
+                        entry.Owned = null;
                         entry.Cycle.OnExternalRestore();
                     }
 
@@ -126,16 +134,11 @@ namespace ShrinkCart.Features
 
                 case PlayerCycleAction.ApplyShrink:
                 case PlayerCycleAction.ApplyGrow:
-                    if (_scaling.IsScaled(target))
-                    {
-                        ModLog.Debug("Skipped player cart scale because another scale session is active: " + player.name);
-                        break;
-                    }
-
                     float factor = action == PlayerCycleAction.ApplyGrow
                         ? ModConfig.SafePlayerCartGrowFactor()
                         : ModConfig.SafePlayerCartScaleFactor();
-                    if (_scaling.TryApply(target, ScaleOptionsFactory.ForPlayer(factor), ScaleKind.Player))
+                    entry.Owned = _scaling.TryApply(target, ScaleOptionsFactory.ForPlayer(factor), ScaleKind.Player);
+                    if (entry.Owned != null)
                     {
                         entry.Cycle.OnApplied(action);
                         ModLog.Debug("Applied player cart scale: " + player.name + " state=" + entry.Cycle.State + " factor=" + factor.ToString("0.###"));
@@ -236,9 +239,13 @@ namespace ShrinkCart.Features
         {
             foreach (PlayerEntry entry in _players.Values)
             {
-                if (entry.Cycle.State != PlayerScaleState.Normal && entry.Player != null)
+                if (entry.Player == null)
                 {
-                    _scaling.Restore(entry.Player.gameObject, ModConfig.SafeRestoreScaleSpeed());
+                    _scaling.Forget(entry.Owned);
+                }
+                else if (entry.Cycle.State != PlayerScaleState.Normal)
+                {
+                    _scaling.Restore(entry.Owned);
                 }
             }
 
@@ -249,13 +256,14 @@ namespace ShrinkCart.Features
         {
             foreach (PlayerEntry entry in _players.Values)
             {
-                _scaling.Forget(entry.TargetId);
+                _scaling.Forget(entry.Owned);
+                entry.Owned = null;
             }
 
             _players.Clear();
         }
 
-        // 离开房间的玩家对象已销毁：放弃其所有权记录（用预先记下的实例 ID，销毁后无法再取到）。
+        // 离开房间时只释放该玩家实际持有的记录。
         private void PruneMissingPlayers()
         {
             _removeIds.Clear();
@@ -269,7 +277,7 @@ namespace ShrinkCart.Features
 
             for (int i = 0; i < _removeIds.Count; i++)
             {
-                _scaling.Forget(_players[_removeIds[i]].TargetId);
+                _scaling.Forget(_players[_removeIds[i]].Owned);
                 _players.Remove(_removeIds[i]);
             }
         }
@@ -279,13 +287,11 @@ namespace ShrinkCart.Features
             internal PlayerEntry(PlayerAvatar player)
             {
                 Player = player;
-                TargetId = player.gameObject.GetInstanceID();
             }
 
             internal PlayerAvatar Player { get; }
 
-            /// <summary>缩放目标（玩家 GameObject）的实例 ID，即所有权记录的键。</summary>
-            internal int TargetId { get; }
+            internal ScaleOwnership.OwnedScale Owned;
 
             internal PlayerCycle Cycle { get; } = new PlayerCycle();
         }

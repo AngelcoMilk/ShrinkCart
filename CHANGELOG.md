@@ -1,3 +1,36 @@
+## 0.4.0
+
+适配 R.E.P.O. v0.5.4。这一版没有改动任何配置项和默认值，也不会重置设置，你现在的倍率、重量开关和离车防抖原样保留。
+
+### 缩放与恢复
+
+- **动态识别中途变成贵重物的物品。** 如果有物品在局内新增或移除了贵重物组件，或者体型发生了变化，ShrinkCart 会在后续进车或扫描时重新识别。像回收门这类动态转为贵重物的物件，会按转换后的实际体型套用对应倍率；破碎、售价、耐久和防碎规则仍由游戏或原模组决定。
+- **不抢占其他模组正在控制的缩放。** 普通敌人球依然按各自的倍率缩放，重量随缩开关在施加缩放时读取。如果某个物品已经由其他模组通过 ScalerCore 控制着（比如 Behemoths 锁定的首领球），ShrinkCart 会把它交还原控制方，不改动它原有的倍率、重量和倒计时。
+- **离车没能立刻恢复时会自动重试。** 物品拿出购物车后，如果当次恢复没有成功，主机会在核对物体、刚体和缩放控制器后间隔重试；物体被重建、由其他模组接管或本机不再是主机时停止重试。雪地摩托、高尔夫球车这类可乘坐贵重物，在等待恢复和恢复动画期间依然上不了座。
+- **敌人进车秒杀与其他补丁兼容。** 每只活着进车的敌人都会单独触发秒杀判定，重生后再进车也会再次判定；伤害走游戏原有流程，带减伤或免伤的敌人可能存活（调试日志只在确认死亡后报告成功）。如果其他补丁拦截了原版进车调用，ShrinkCart 也不会顺带触发缩放或伤害。
+
+### 性能
+
+- 每辆车只核对自己跟踪的物品和死亡头颅，并复用分类记录，减少对外部已缩放物品的重复查询。
+- 动态识别直接复用组件启动和游戏原版已完成的车内扫描，不新增全场轮询；没有模组订阅进出车通知时，也不会额外维护在车记录。
+
+### 开发接口
+
+- 新增面向模组作者的公开接口 [ShrinkCartApi v1](https://github.com/AngelcoMilk/ShrinkCart/blob/main/docs/INTERFACES.md#shrinkcartapi-v1)，方便其他模组按需做兼容适配。接口只提供查询、重判提示与通知，不授权强制控制或绕过外部锁；后续会尽量维护，但无法保证在各类第三方模组上的最终兼容效果：
+  - `TryGetState`：只读查询本机已观察物品的分类和缩放状态。
+  - `Invalidate(root)`：单机或主机在改造完物品后请求重新识别；同一物品的重复通知会自动合并，通知本身不会触发缩放、恢复或伤害。
+  - `TrySubscribePresence` / `UnsubscribePresence`：订阅或取消任意购物车的进出通知（仅在单机或主机侧派发，包含外部控制的物品；离车通知在防抖结束后发出）。
+
+### 安装与依赖
+
+- **ScalerCore 最低版本升到 [1.1.2](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/v/1.1.2/)。** 用于改善其他模组修改物品基础重量后的离车恢复表现。还在用 1.1.1 的玩家请先更新，ScalerCore 低于 1.1.2 时 ShrinkCart 不会加载。
+- **配置界面与清单依赖更新。** 配置依赖升级到 [REPOConfig 1.4.0](https://thunderstore.io/c/repo/p/REPOModding/REPOConfig/v/1.4.0/)（浮点滑条按 0.01 调节，低于 1.4.0 时 ShrinkCart 同样不会加载），同时把 REPOConfig 所需的 [MenuLib 2.7.0](https://thunderstore.io/c/repo/p/REPOModding/MenuLib/v/2.7.0/) 直接列入了安装清单。用模组管理器安装时会自动处理，手动安装的用户请一起更新；已经装过该版本 MenuLib 的不用重复装。
+
+### 社区参考与致谢
+
+- 感谢 GGeery 在 [ReppoCompat 1.1.2](https://thunderstore.io/c/repo/p/GGeery/ReppoCompat/v/1.1.2/) 的说明和社区补丁里指出回收门分类、首领球缩放与加载顺序问题。如果你同时装了 ReppoCompat 1.1.2，ReppoCompat 自身可能会在日志里提示已跳过它为旧版 ShrinkCart 编写的首领球补丁。
+- 动态识别的流程参考了 XiaohaiMod 的 [RecycleDoors 1.0.0](https://thunderstore.io/c/repo/p/XiaohaiMod/RecycleDoors/v/1.0.0/) 添加贵重物组件的方式；外部缩放边界参考了 Vippy 的 [Behemoths 1.2.0](https://thunderstore.io/c/repo/p/Vippy/Behemoths/v/1.2.0/) 首领球处理，以及 [ScalerCore 1.1.1](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/v/1.1.1/) 和 [1.1.2](https://thunderstore.io/c/repo/p/Vippy/ScalerCore/v/1.1.2/) 的控制器、恢复与重生行为。上面提到的 RecycleDoors、ReppoCompat 和 Behemoths 都是可选参考模组，不需要额外安装。
+
 ## 0.3.2
 
 适配 R.E.P.O. v0.5.0。这一版游戏把引擎升级到了 Unity 6，依赖库也一起更新了。

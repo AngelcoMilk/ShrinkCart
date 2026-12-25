@@ -12,7 +12,7 @@ namespace ShrinkCart.BuildTools
             "\n" +
             "Commands:\n" +
             "  validate   Build-time checks derived from the build output (Harmony targets, non-public game member access,\n" +
-            "             layer rules, profile dependency versions, version consistency, package sources, generated docs).\n" +
+            "             layer rules, public API, profile dependencies, versions, package sources, generated docs).\n" +
             "  docs       Regenerate the tool-owned blocks in docs/INTERFACES.md (hooks, game-members).\n" +
             "  doctor     Check the local development environment (SDK, local props, game dir, r2modman profile, dependencies).\n" +
             "\n" +
@@ -82,6 +82,9 @@ namespace ShrinkCart.BuildTools
 
                 report.Section("Layer rules");
                 LayerRules.Check(model, report);
+
+                report.Section("Public API v1");
+                PublicApiChecker.Check(context, model, report);
 
                 report.Section("Dependencies (r2modman profile)");
                 DependencyChecker.Check(context, report);

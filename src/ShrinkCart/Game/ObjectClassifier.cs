@@ -1,7 +1,10 @@
+using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using ShrinkCart.Config;
 using ShrinkCart.Core;
 using ShrinkCart.Domain;
+using UnityEngine;
 
 namespace ShrinkCart.Game
 {
@@ -23,46 +26,159 @@ namespace ShrinkCart.Game
         ShrinkCandidate
     }
 
-    /// <summary>单个物体的分类结果。静态事实只计算一次；缩小倍率随配置版本刷新。</summary>
-    internal sealed class ObjectInfo
-    {
-        internal int Id;
-        internal ObjectKind Kind;
-        internal string CleanName;
-        internal Enemy Enemy;
-        internal PlayerDeathHead Head;
-        internal ItemEquippable Equippable;
-        internal SemiMounting Mounting;
-        internal ShrinkCategory Category;
-        internal bool IsShopItem;
-        internal int ShrinkConfigVersion = -1;
-        internal bool CanShrink;
-        internal float Factor = 1f;
-    }
-
-    /// <summary>
-    /// 对进车物体做一次性分类并按实例 ID 缓存（换关时清空）。热路径（trigger 每个物理帧）只做一次字典查找；
-    /// 组件查找、名称清洗等开销只在物体第一次出现时发生。会变化的状态（dead、已装备、kinematic、头颅是否触发）
-    /// 由各功能在使用时现查。
-    /// </summary>
+    /// <summary>只允许真实车内信号建立记录。查询和失效通知共享只读查找，不创建或接管任何对象。</summary>
     internal sealed class ObjectClassifier
     {
+        private const float ProbeInterval = 1f;
         private readonly Dictionary<int, ObjectInfo> _cache = new Dictionary<int, ObjectInfo>();
+        private int _nextTrackingId;
+
+        internal event Action<ObjectInfo> Retired;
 
         internal int Count => _cache.Count;
 
+        internal InvalidationQueue Invalidations { get; } = new InvalidationQueue();
+        internal int Revision { get; private set; } = 1;
+
+        // 功能切换只标记过期。原记录仍供离车防抖、恢复重试和座位保护使用。
+        internal void AdvanceRevision() => Revision++;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal ObjectInfo Get(PhysGrabObject item)
         {
-            int id = item.gameObject.GetInstanceID();
-            if (_cache.TryGetValue(id, out ObjectInfo info))
+            ObjectInfo info = GetIdentity(item);
+            if (info.FactsRevision != Revision && info.Status != FactStatus.Pending)
             {
-                return info;
+                ClassifyForUse(info);
             }
 
-            info = Classify(item, id);
-            _cache[id] = info;
-            DebugCounters.Classifications++;
             return info;
+        }
+
+        // 纯监听只需要身份，不读物品组件，也不建立第二份分类缓存。
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ObjectInfo GetIdentity(PhysGrabObject item)
+        {
+            int id = item.gameObject.GetInstanceID();
+            if (_cache.TryGetValue(id, out ObjectInfo info) && info.Matches(item)) return info;
+            return Register(item, id, info);
+        }
+
+        private ObjectInfo Register(PhysGrabObject item, int id, ObjectInfo previous)
+        {
+            if (previous != null) Retire(id, previous);
+            var info = new ObjectInfo(item, ++_nextTrackingId);
+            _cache[id] = info;
+            return info;
+        }
+
+        private void ClassifyForUse(ObjectInfo info)
+        {
+            if (info.Status != FactStatus.Unclassified)
+            {
+                Refresh(info, Time.time);
+                return;
+            }
+
+            info.FactsRevision = Revision;
+            try
+            {
+                info.Facts = Classify(info.Root);
+                info.Status = FactStatus.Current;
+                DebugCounters.Classifications++;
+            }
+            catch (Exception ex)
+            {
+                MarkRefreshFailed(info, Time.time, ex);
+            }
+        }
+
+        // API 不走 Get。找不到表示未观察过，找到后仍需核对根引用和物理代际。
+        internal bool TryPeek(GameObject target, out ObjectInfo info)
+        {
+            return _cache.TryGetValue(target.GetInstanceID(), out info) && ReferenceEquals(info.Target, target);
+        }
+
+        internal void Forget(GameObject target)
+        {
+            if (TryPeek(target, out ObjectInfo info))
+            {
+                Retire(target.GetInstanceID(), info);
+            }
+        }
+
+        private void Retire(int id, ObjectInfo info)
+        {
+            _cache.Remove(id);
+            info.Retired = true;
+            Retired?.Invoke(info);
+        }
+
+        // 仅在游戏实际扫描到该对象时兜底。已有贵重物看缓存的组件及体型，非贵重物只查本体。
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void CheckForChanges(ObjectInfo info, float now)
+        {
+            if (info.Status == FactStatus.Pending || info.Status == FactStatus.Stale)
+                Invalidations.OnDeferredObservation(this, info, now);
+            else if (now >= info.NextProbe)
+                ProbeValuable(info, now);
+        }
+
+        private void ProbeValuable(ObjectInfo info, float now)
+        {
+            info.NextProbe = now + ProbeInterval;
+            try
+            {
+                ValuableObject valuable = info.Facts.Valuable;
+                bool changed = valuable != null
+                    ? valuable.volumeType != info.Facts.Volume
+                    : !ReferenceEquals(valuable, null) || info.Root.TryGetComponent<ValuableObject>(out _);
+                if (changed || info.Status == FactStatus.Failed)
+                {
+                    // 新体型可能伴随装备、座位或整个物品角色变化，不能只改倍率。
+                    Refresh(info, now);
+                }
+            }
+            catch (Exception ex)
+            {
+                MarkRefreshFailed(info, now, ex);
+            }
+        }
+
+        internal void Refresh(ObjectInfo info, float now)
+        {
+            try
+            {
+                if (!info.IsLive)
+                {
+                    info.Status = FactStatus.Stale;
+                    return;
+                }
+
+                info.FactsRevision = Revision;
+                info.Facts = Classify(info.Root);
+                info.ShrinkConfigVersion = -1;
+                info.Status = FactStatus.Current;
+                info.NeedsReconcile = true;
+                info.NextProbe = now + ProbeInterval;
+                DebugCounters.Classifications++;
+            }
+            catch (Exception ex)
+            {
+                MarkRefreshFailed(info, now, ex);
+            }
+        }
+
+        internal static void MarkRefreshFailed(ObjectInfo info, float now, Exception ex)
+        {
+            info.Status = FactStatus.Failed;
+            info.WaitingSince = 0;
+            info.NextProbe = now + ProbeInterval;
+            if (!info.ReportedFailure)
+            {
+                info.ReportedFailure = true;
+                ModLog.Warn("Could not classify cart object " + info.TrackingId + ": " + ex.GetType().Name);
+            }
         }
 
         /// <summary>按当前配置判断候选物品是否缩小及倍率（配置版本变化时重算）。</summary>
@@ -77,11 +193,7 @@ namespace ShrinkCart.Game
             int version = ModConfig.ScalingConfigVersion;
             if (info.ShrinkConfigVersion != version)
             {
-                float resolved = 1f;
-                info.CanShrink = info.IsShopItem
-                    ? ModConfig.ShrinkShopPlayerItems.Value && ModConfig.TryGetScaleFactor(ShrinkCategory.Fallback, out resolved)
-                    : ModConfig.TryGetScaleFactor(info.Category, out resolved);
-                info.Factor = info.CanShrink ? resolved : 1f;
+                info.CanShrink = ResolveFactor(info, out info.Factor);
                 info.ShrinkConfigVersion = version;
             }
 
@@ -89,21 +201,39 @@ namespace ShrinkCart.Game
             return info.CanShrink;
         }
 
+        private static bool ResolveFactor(ObjectInfo info, out float factor)
+        {
+            if (info.Kind == ObjectKind.ShrinkCandidate &&
+                (!info.Facts.IsShopItem || ModConfig.ShrinkShopPlayerItems.Value) &&
+                ModConfig.TryGetScaleFactor(info.Category, out factor))
+            {
+                return true;
+            }
+
+            factor = 1f;
+            return false;
+        }
+
         internal void Clear()
         {
+            foreach (ObjectInfo info in _cache.Values)
+            {
+                info.Retired = true;
+            }
+
             _cache.Clear();
         }
 
-        private static ObjectInfo Classify(PhysGrabObject item, int id)
+        private static ObjectFacts Classify(PhysGrabObject item)
         {
-            ObjectInfo info = new ObjectInfo
+            ObjectFacts info = new ObjectFacts { Valuable = item.GetComponent<ValuableObject>() };
+            if (info.Valuable != null)
             {
-                Id = id,
-                Kind = ObjectKind.Unsupported,
-                CleanName = ObjectNames.Clean(item.name)
-            };
+                info.Volume = info.Valuable.volumeType;
+            }
 
-            if (CartLikeDetector.Compute(item, info.CleanName))
+            ReadOnlySpan<char> cleanName = ObjectNames.Clean(item.name);
+            if (CartLikeDetector.Compute(item, cleanName))
             {
                 info.Kind = ObjectKind.CartLike;
                 return info;
@@ -127,11 +257,11 @@ namespace ShrinkCart.Game
 
             info.Equippable = item.GetComponent<ItemEquippable>();
             info.Mounting = item.GetComponent<SemiMounting>();
-            if (TryResolveCategory(item, info.CleanName, out ShrinkCategory category))
+            if (TryResolveCategory(item, cleanName, info.Valuable, out ShrinkCategory category))
             {
                 info.Kind = ObjectKind.ShrinkCandidate;
                 info.Category = category;
-                if (category == ShrinkCategory.ValuableBox)
+                if (category == ShrinkCategory.ValuableBox && ModLog.DebugEnabled)
                 {
                     ModLog.Debug("Resolved token/cosmetic box category for " + item.name + " kind=" + SpecialBoxDetector.Describe(item));
                 }
@@ -149,7 +279,7 @@ namespace ShrinkCart.Game
             return info;
         }
 
-        private static bool TryResolveCategory(PhysGrabObject item, string cleanName, out ShrinkCategory category)
+        private static bool TryResolveCategory(PhysGrabObject item, ReadOnlySpan<char> cleanName, ValuableObject valuable, out ShrinkCategory category)
         {
             category = ShrinkCategory.Fallback;
             if (item.GetComponent<SurplusValuable>() != null)
@@ -169,7 +299,6 @@ namespace ShrinkCart.Game
                 return true;
             }
 
-            ValuableObject valuable = item.GetComponent<ValuableObject>();
             if (valuable == null)
             {
                 return false;
@@ -210,7 +339,7 @@ namespace ShrinkCart.Game
             }
         }
 
-        private static PlayerDeathHead FindDeathHead(PhysGrabObject item)
+        internal static PlayerDeathHead FindDeathHead(PhysGrabObject item)
         {
             PlayerDeathHead head = item.GetComponent<PlayerDeathHead>();
             if (head != null)

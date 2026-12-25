@@ -14,6 +14,90 @@ namespace ShrinkCart.Tests.Domain
         private readonly List<int> _due = new List<int>();
 
         [Test]
+        public void ADirectEntryCannotMarkADifferentTrackerOrSurviveRemovalAndReuse()
+        {
+            var tracker = new PresenceTracker();
+            var other = new PresenceTracker();
+            var old = tracker.Track(Item, CartA, 0);
+            var unrelated = other.Track(Item, CartB, 0);
+            Assert.That(tracker.TryMarkSeen(unrelated, CartA), Is.False);
+            Assert.That(tracker.TryMarkSeen(old, CartB), Is.True);
+            tracker.OnCartRemoved(CartA, 1f);
+            Assert.That(tracker.IsAbsent(Item), Is.False);
+            tracker.Remove(Item);
+            var current = tracker.Track(Item, CartA, 2f);
+            tracker.OnCartRemoved(CartA, 2.1f);
+            Assert.That(tracker.TryMarkSeen(old, CartB), Is.False);
+            Assert.That(tracker.IsAbsent(Item), Is.True);
+            Assert.That(tracker.TryMarkSeen(current, CartB), Is.True);
+            tracker.Clear();
+            Assert.That(tracker.TryMarkSeen(current, CartA), Is.False);
+            Assert.That(other.TryMarkSeen(unrelated, CartA), Is.True);
+        }
+
+        [Test]
+        public void InterleavedCartsEachOnlyLoseTheirOwnMissingItems()
+        {
+            var tracker = new PresenceTracker();
+            tracker.Track(1, CartA, 0);
+            tracker.Track(2, CartA, 0);
+            tracker.Track(3, CartB, 0);
+            tracker.Track(4, CartB, 0);
+            tracker.BeginScan(CartA);
+            tracker.TryMarkSeen(1, CartA, 1f);
+            tracker.BeginScan(CartB);
+            tracker.TryMarkSeen(3, CartB, 1f);
+            tracker.EndScan(CartB, 1f);
+            tracker.EndScan(CartA, 1f);
+            tracker.CollectDue(1.5f, Debounce, _due);
+            Assert.That(_due, Is.EquivalentTo(new[] { 2, 4 }));
+        }
+
+        [Test]
+        public void SameCartNestedScansCombineSeenItemsUntilTheOuterScanEnds()
+        {
+            var tracker = new PresenceTracker();
+            tracker.Track(1, CartA, 0);
+            tracker.Track(2, CartA, 0);
+            tracker.Track(3, CartA, 0);
+            tracker.BeginScan(CartA);
+            tracker.TryMarkSeen(1, CartA, 1f);
+            tracker.BeginScan(CartA);
+            tracker.TryMarkSeen(2, CartA, 1f);
+            tracker.EndScan(CartA, 1f);
+            Assert.That(tracker.IsAbsent(1), Is.False);
+            Assert.That(tracker.IsAbsent(3), Is.False);
+            tracker.EndScan(CartA, 1.1f);
+            tracker.CollectDue(1.61f, Debounce, _due);
+            Assert.That(_due, Is.EquivalentTo(new[] { 3 }));
+            Scan(tracker, CartA, 2f);
+            Assert.That(tracker.IsAbsent(1), Is.True);
+            Assert.That(tracker.IsAbsent(2), Is.True);
+        }
+
+        [Test]
+        public void InnerEmptyScanDoesNotLoseTheFirstItemInANewCart()
+        {
+            var tracker = new PresenceTracker();
+            tracker.BeginScan(CartA);
+            tracker.Track(1, CartA, 0);
+            Scan(tracker, CartA, 0.1f);
+            tracker.EndScan(CartA, 0.2f);
+            Assert.That(tracker.IsAbsent(1), Is.False);
+        }
+
+        [Test]
+        public void SupersededScanCannotOverrideTheLatestCompleteScanOnTheSameCart()
+        {
+            var tracker = new PresenceTracker();
+            tracker.Track(Item, CartA, 0);
+            tracker.BeginScan(CartA);
+            Scan(tracker, CartA, 1f, Item);
+            tracker.EndScan(CartA, 1.1f);
+            Assert.That(tracker.IsAbsent(Item), Is.False);
+        }
+
+        [Test]
         public void SeenInScan_IsNotAbsent()
         {
             PresenceTracker tracker = new PresenceTracker();
@@ -204,6 +288,40 @@ namespace ShrinkCart.Tests.Domain
             tracker.Clear();
 
             Assert.That(tracker.HasDue(10f, Debounce), Is.False);
+        }
+
+        [Test]
+        public void RemovingMiddleItemThenMovingLastItemLeavesNoStaleCartEntries()
+        {
+            PresenceTracker tracker = new PresenceTracker();
+            for (int i = 1; i <= 3; i++)
+            {
+                tracker.Track(i, CartA, 0f);
+            }
+
+            tracker.Remove(2);
+            tracker.TryMarkSeen(3, CartB, 0.1f);
+            tracker.OnCartRemoved(CartA, 1f);
+            tracker.CollectDue(2f, Debounce, _due);
+            Assert.That(_due, Is.EquivalentTo(new[] { 1 }));
+            tracker.Remove(1);
+            Scan(tracker, CartB, 2f);
+            tracker.CollectDue(3f, Debounce, _due);
+            Assert.That(_due, Is.EquivalentTo(new[] { 3 }));
+        }
+
+        [Test]
+        public void RetrackingAndClearingDoesNotLeakOldCartMembership()
+        {
+            PresenceTracker tracker = new PresenceTracker();
+            tracker.Track(Item, CartA, 0f);
+            tracker.Track(Item, CartB, 1f);
+            Scan(tracker, CartA, 2f);
+            Assert.That(tracker.IsAbsent(Item), Is.False);
+            tracker.Clear();
+            tracker.Track(Item, CartA, 3f);
+            tracker.OnCartRemoved(CartB, 4f);
+            Assert.That(tracker.HasDue(5f, Debounce), Is.False);
         }
 
         private static void Scan(PresenceTracker tracker, int cartId, float now, params int[] seen)
