@@ -139,10 +139,19 @@ namespace ShrinkCart.Game
             return head.inTruck;
         }
 
+        // ---- 运输保护（CargoTransport）----
+
+        [GameMember(typeof(PhysGrabObject), "timerAlterIndestructible", typeof(float), FeatureId.CargoTransport)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static bool HasDamageProtection(PhysGrabObject item)
+        {
+            return item.timerAlterIndestructible > 0f;
+        }
+
         // ---- 玩家缩放（PlayerScaling）----
 
         /// <summary>车内检测体积（与原版 ObjectsInCart 的 OverlapBox 使用同一个 Transform）。</summary>
-        [GameMember(typeof(PhysGrabCart), "inCart", typeof(Transform), FeatureId.PlayerScaling)]
+        [GameMember(typeof(PhysGrabCart), "inCart", typeof(Transform), FeatureId.PlayerScaling, FeatureId.CargoTransport)]
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static Transform InCartVolume(PhysGrabCart cart)
         {

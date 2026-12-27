@@ -28,6 +28,7 @@ namespace ShrinkCart.Features
         private readonly CartRegistry _carts;
         private readonly ObjectClassifier _classifier;
         private readonly ScalerCoreGateway _scaling;
+        private readonly CargoTransport _transport;
         private readonly PresenceTracker _presence = new PresenceTracker();
         private readonly RetryCooldown _reshrinkCooldown = new RetryCooldown();
         private readonly Dictionary<int, OwnedScale> _items = new Dictionary<int, OwnedScale>();
@@ -37,11 +38,12 @@ namespace ShrinkCart.Features
         private float _nextMaintenance;
         private bool _active;
 
-        internal ItemShrinkFeature(CartRegistry carts, ObjectClassifier classifier, ScalerCoreGateway scaling)
+        internal ItemShrinkFeature(CartRegistry carts, ObjectClassifier classifier, ScalerCoreGateway scaling, CargoTransport transport)
         {
             _carts = carts;
             _classifier = classifier;
             _scaling = scaling;
+            _transport = transport;
         }
 
         public FeatureId Id => FeatureId.ItemShrink;
@@ -59,6 +61,7 @@ namespace ShrinkCart.Features
 
         public void Deactivate(DeactivateReason reason, float now)
         {
+            _transport.Clear();
             _carts.CartRemoved -= OnCartRemoved;
             if (reason == DeactivateReason.AuthorityLost)
             {
@@ -77,15 +80,18 @@ namespace ShrinkCart.Features
 
         public void ResetForLevel(float now)
         {
+            _transport.Clear();
             RestoreAll(now);
             _reshrinkCooldown.Clear();
             _external?.Clear();
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal bool TryMarkSeen(ObjectInfo info, int cartId)
+        internal bool TryMarkSeen(ObjectInfo info, int cartId, bool fromScan = false)
         {
-            return _active && _presence.TryMarkSeen(info.ScalePresence, cartId);
+            if (!_active || !_presence.TryMarkSeen(info.ScalePresence, cartId)) return false;
+            if (!fromScan) info.TriggerCartId = cartId;
+            return true;
         }
 
         internal void BeginScan(int cartId)
@@ -107,6 +113,7 @@ namespace ShrinkCart.Features
         /// <summary>未被跟踪的候选物品出现在车内（trigger 或扫描）。</summary>
         internal void OnCandidateInCart(PhysGrabObject item, ObjectInfo info, int cartId, float now, bool fromScan)
         {
+            if (_transport.HasGrace) _transport.CheckReturn(info, cartId);
             if (!_active || !_classifier.TryGetShrinkFactor(info, out float factor))
             {
                 return;
@@ -123,7 +130,7 @@ namespace ShrinkCart.Features
             if (resumed != null)
             {
                 _external?.Remove(info.TrackingId);
-                Track(resumed, info, cartId, now);
+                Track(resumed, info, cartId, now, fromScan);
                 if (!MathUtil.Approximately(resumed.Options.Factor, factor))
                     info.NeedsReconcile = !Reconcile(info, now);
                 return;
@@ -155,18 +162,20 @@ namespace ShrinkCart.Features
                 return;
             }
 
-            Track(tracked, info, cartId, now);
+            Track(tracked, info, cartId, now, fromScan);
             if (ModLog.DebugEnabled)
             {
                 ModLog.Debug("Shrunk " + target.name + " as " + info.Category + " factor=" + factor.ToString("0.###"));
             }
         }
 
-        private void Track(OwnedScale tracked, ObjectInfo info, int cartId, float now)
+        private void Track(OwnedScale tracked, ObjectInfo info, int cartId, float now, bool fromScan)
         {
             bool wasEmpty = _items.Count == 0;
             _items[info.TrackingId] = tracked;
             info.ScalePresence = _presence.Track(info.TrackingId, cartId, now);
+            info.TriggerCartId = fromScan ? 0 : cartId;
+            _transport.Track(tracked);
             if (wasEmpty)
             {
                 // 空闲时维护间隔可能是最大值；有新物品后尽快按新节奏检查。
@@ -224,6 +233,7 @@ namespace ShrinkCart.Features
 
         internal void Retire(ObjectInfo info)
         {
+            _transport.Forget(info);
             _external?.Remove(info.TrackingId);
             Drop(info.TrackingId);
             _reshrinkCooldown.Cancel(info.TrackingId);
@@ -320,6 +330,7 @@ namespace ShrinkCart.Features
             // 离车派发本身可能收到真实回车。先让回调验证原会话，再决定是否开始重缩冷却。
             if (!leavingCart) _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
             RestoreResult result = _scaling.Restore(tracked, leavingCart);
+            _transport.EndScale(tracked, leavingCart && result != RestoreResult.NotOwned);
             if (leavingCart && result != RestoreResult.Failed && !_items.ContainsKey(id))
                 _reshrinkCooldown.Start(id, now, ModConfig.SafeReshrinkCooldownSeconds());
             if (result == RestoreResult.Restored)
@@ -373,6 +384,7 @@ namespace ShrinkCart.Features
             {
                 _items.Remove(id);
                 _presence.Remove(id);
+                _transport.Forget(owned.Subject);
                 _scaling.Forget(owned);
             }
         }
@@ -407,6 +419,7 @@ namespace ShrinkCart.Features
 
         private void OnCartRemoved(int cartId, float now)
         {
+            _transport.OnCartRemoved(cartId);
             _presence.OnCartRemoved(cartId, now);
         }
     }

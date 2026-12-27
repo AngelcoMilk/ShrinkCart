@@ -23,6 +23,8 @@ namespace ShrinkCart.Game
 
         internal int Count => _carts.Count;
 
+        internal CartInfo Find(int id) => _carts.TryGetValue(id, out CartInfo info) ? info : null;
+
         internal CartInfo GetOrRegister(PhysGrabCart cart)
         {
             if (cart == null)
@@ -103,6 +105,7 @@ namespace ShrinkCart.Game
 
             /// <summary>玩家缩放使用的车内体积，由 PlayerScalingFeature 延迟解析并缓存。</summary>
             internal Transform InCartVolume;
+            internal CartMotion Motion;
         }
     }
 }

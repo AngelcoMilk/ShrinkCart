@@ -15,7 +15,7 @@
 
 **非目标**
 
-- 不实现缩放本身（物理、碰撞、音频、同步都由 ScalerCore 负责）。
+- 缩放过程中的尺寸、质量、碰撞体、音频和缩放同步交给 ScalerCore。
 - 不在客户端做任何缩放决策，也不修改其他玩家的配置。
 - 不修改游戏程序集，不发布游戏文件。
 
@@ -69,10 +69,10 @@ flowchart LR
 ```mermaid
 flowchart TD
     Patches["Patches<br/>Harmony patch 类，只转发"] --> Bootstrap
-    Bootstrap["Bootstrap 与根命名空间<br/>Plugin · ShrinkCartApi · PatchInstaller · ShrinkCartRuntime"] --> Features
-    Features["Features<br/>ItemShrink · CartNestingGuard · EnemyCrush · DeadHeadShrink · PlayerScaling · CartObservationRouter · CartPresenceObserver"] --> Scaling
+    Bootstrap["Bootstrap 与根命名空间<br/>Plugin · ShrinkCartApi · PatchInstaller · ShrinkCartRuntime · CargoPhysicsStep"] --> Features
+    Features["Features<br/>ItemShrink · CargoTransport · CartNestingGuard · EnemyCrush · DeadHeadShrink · PlayerScaling · CartObservationRouter · CartPresenceObserver"] --> Scaling
     Scaling["Scaling<br/>ScalerCoreGateway · ScaleOwnership · ScaleOptionsFactory · ValuableBoxSupport"] --> Game
-    Game["Game<br/>GameAccess · GameAccessSelfCheck · CartRegistry · ObjectClassifier · InvalidationQueue · 检测器"] --> Config
+    Game["Game<br/>GameAccess · GameAccessSelfCheck · CartRegistry · CartMotion · ObjectClassifier · InvalidationQueue · 检测器"] --> Config
     Config["Config<br/>ConfigSchema · LocalizedConfigBinder · RawConfigAccess · ConfigMigrator · ModConfig"] --> Core
     Core["Core<br/>ModLifecycle · IFeature · FeatureAvailability · Authority · ModLog · DebugCounters"] --> Domain
     Domain["Domain（纯逻辑）<br/>PresenceTracker · ScanCadence · PlayerCycle · RetryCooldown · ObjectNames · MathUtil"]
@@ -156,6 +156,7 @@ flowchart TD
 | 功能 | 自己的配置开关 | 依赖 |
 |---|---|---|
 | ItemShrink | 启用购物车缩小 | Core, CartObservation |
+| CargoTransport | 随购物车缩小启停 | Core, CartObservation, ItemShrink |
 | CartNestingGuard | 阻止车类物品计入车内 | Core, CartObservation |
 | EnemyCrush | 敌人进车秒杀 | Core, CartObservation |
 | DeadHeadShrink | 启用购物车缩小 && 启用死亡头颅进车缩小 | Core, CartObservation |
@@ -252,6 +253,15 @@ sequenceDiagram
 - 可乘坐的贵重物（`SemiMounting`）：本地玩家乘坐时模型可能脱离根节点（`meshFollowCamera`），下车归位时按世界尺寸换算，这期间根节点尺寸一变，模型比例就会永久错乱，而且发生在骑手那台机器上，主机修不了。所以：
   - 有人坐着不缩小，下车后等 1.5 秒模型归位再缩小；
   - 缩小、等待恢复重试和恢复动画期间，主机用 `OverrideDisableMounting` 禁止上座，要骑得先拿出车。只有主机能分配座位，所以只在主机设置。
+
+**CargoTransport（运输保护）**
+
+- 单机或房主只跟踪由本模组缩小、带有 `ValuableObject` 的货物，包括怪物珠。物理触发确认在同车连续约 0.3 秒且无人抓取后开始保护。半秒扫描只参与原有的缩放管理，不能单独触发防滑。车与物品一起休眠时保留已确认的状态，唤醒时等到新触发再施力。
+- `CargoPhysicsStep.FixedUpdate` 独立安排在较晚的物理更新顺序。每辆车缓存触发盒几何，每个物理步共用一次车身运动采样。移动、转向及短暂制动期间，仅削减高处靠边货物相对车身该点向外的水平速度。质心离开触发盒后不再修正速度。车把、车速、物品位置和垂直速度沿用原版逻辑。
+- `CartMotion` 根据相邻物理步的实际水平位移和朝向估算急转程度。车速与转向角速度的乘积达到 9 m/s² 并持续超过约 60 毫秒后逐步增强防滑，约 120 毫秒达到上限。回正后最多用 0.4 秒消退。采样中断、休眠或车身位置突变时重新建立基准。
+- 以 20 毫秒物理步为例，常规防滑每步最多削减外滑速度的 80% 或 0.75 m/s，取较小值。急转时只对超过 0.75 m/s 的外滑提高限额，最多为 98% 或 3 m/s。强冲击仍沿用原有排除条件。所有车共用同一套判断，无需识别推车玩家的模组。
+- 车内由原版处理普通碰撞。在原版消费待结算破损时，符合条件的货物可获得一帧临时防损。意外离车从最后一次确认在车内起最多保护 5 秒。每次仅在原版计时无效时调用 `OverrideIndestructible`，保留更长的保护、强制销毁规则及爆炸冲量。
+- 保护与缩放防抖、离车通知和恢复动画独立。网关确认的正常恢复允许剩余时间继续生效。主动拿取、投掷、换车、外部接管、失权、停用或换关均停止续期。运输组件失效时保留原有缩放和恢复路径。没有新增 RPC、配置项或公开 API。
 
 **CartNestingGuard（车类物品拦截）**
 

@@ -21,6 +21,7 @@ namespace ShrinkCart
     {
         private Harmony _harmony;
         private ShrinkCartRuntime _runtime;
+        private CargoPhysicsStep _cargoStep;
 
         private void Awake()
         {
@@ -38,6 +39,17 @@ namespace ShrinkCart
 
                 _runtime = new ShrinkCartRuntime(availability);
                 ShrinkCartRuntime.Current = _runtime;
+                if (availability.IsAvailable(FeatureId.CargoTransport))
+                {
+                    try
+                    {
+                        _cargoStep = gameObject.AddComponent<CargoPhysicsStep>();
+                    }
+                    catch (Exception ex)
+                    {
+                        _runtime.ReportFailure(FeatureId.CargoTransport, "cargo physics setup", ex);
+                    }
+                }
 
                 ModLog.Info(
                     MyPluginInfo.PLUGIN_NAME + " " + MyPluginInfo.PLUGIN_VERSION + " loaded: patches " + installed + "/" + (installed + failed) +
@@ -78,6 +90,7 @@ namespace ShrinkCart
             {
                 _runtime = null;
                 ShrinkCartRuntime.Current = null;
+                if (_cargoStep != null) Destroy(_cargoStep);
                 if (_harmony != null)
                 {
                     _harmony.UnpatchSelf();

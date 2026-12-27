@@ -154,6 +154,8 @@ internal static class CartIntegration
 | `PhysGrabObject.Start()` | Postfix | ValuableBoxSupport | 每个 PhysGrabObject 生成时一次（非代币箱只做一次组件查找链） | 所有端（客户端也需要控制器接收 ScalerCore 同步） | `PhysGrabObjectStartPatch` |
 | `ValuableObject.Start()` | Postfix | DynamicValuables | 每个贵重物组件开始运行时一次 | 主机只通知已观察过的物理根 | `ValuableObjectStartPatch` |
 | `PhysGrabObject.OnDestroy()` | Prefix | ObjectRetirement | 每个物理根销毁时一次 | 只清理同一组件的本地观测记录 | `PhysGrabObjectDestroyPatch` |
+| `PhysGrabObject.OverrideTimersTick()` | Prefix | CargoTransport | 每帧物理物体更新，仅有待结算破损或存在离车保护时查表 | 仅主机，对本模组装稳的贵重物补充临时防损 | `CargoProtectionPatch` |
+| `PhysGrabObject.Throw(PhysGrabber)` | Prefix | CargoTransport | 每次主动放手投掷时 | 主机取消该物品的运输保护 | `CargoThrowPatch` |
 <!-- END GENERATED: hooks -->
 
 ## 2. 非公开游戏成员（GameAccess）
@@ -185,8 +187,9 @@ internal static class CartIntegration
 | `PlayerDeathHead.inTruck` | field | `bool` | internal | `IsHeadInTruck` | DeadHeadShrink |
 | `PlayerDeathHead.physGrabObject` | field | `PhysGrabObject` | internal | `HeadPhysGrabObject` | DeadHeadShrink |
 | `PlayerDeathHead.triggered` | field | `bool` | internal | `IsHeadTriggered` | DeadHeadShrink |
-| `PhysGrabCart.inCart` | field | `Transform` | internal | `InCartVolume` | PlayerScaling |
+| `PhysGrabCart.inCart` | field | `Transform` | internal | `InCartVolume` | PlayerScaling, CargoTransport |
 | `PlayerAvatar.playerCollider` | field | `Collider` | private | `AvatarCollider` | PlayerScaling |
+| `PhysGrabObject.timerAlterIndestructible` | field | `float` | private | `HasDamageProtection` | CargoTransport |
 <!-- END GENERATED: game-members -->
 
 ## 3. ScalerCore 契约

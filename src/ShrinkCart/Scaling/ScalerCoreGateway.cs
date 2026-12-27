@@ -296,6 +296,7 @@ namespace ShrinkCart.Scaling
                 if (owned.IsLive && ReferenceEquals(owned.Controller, ScaleManager.GetController(owned.Target)) &&
                     !owned.Controller.IsScaled)
                 {
+                    owned.Restored = true;
                     Forget(owned);
                     ProtectMount(owned, 0f);
                     return RestoreResult.Restored;

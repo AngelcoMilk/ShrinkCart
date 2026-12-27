@@ -31,7 +31,8 @@ namespace ShrinkCart.Bootstrap
             Ownership = new ScaleOwnership();
             Scaling = new ScalerCoreGateway(Ownership, Authority, ItemShrinkFeature.HoldMountingWhileRestoring);
 
-            Items = new ItemShrinkFeature(Carts, Classifier, Scaling);
+            Transport = new CargoTransport(Carts, Authority, availability);
+            Items = new ItemShrinkFeature(Carts, Classifier, Scaling, Transport);
             Nesting = new CartNestingGuardFeature(Classifier, Authority);
             Enemies = new EnemyCrushFeature(Authority);
             DeadHeads = new DeadHeadShrinkFeature(Carts, Classifier, Scaling);
@@ -64,6 +65,7 @@ namespace ShrinkCart.Bootstrap
         internal ScalerCoreGateway Scaling { get; }
         internal CartObservationRouter Router { get; }
         internal ItemShrinkFeature Items { get; }
+        internal CargoTransport Transport { get; }
         internal CartNestingGuardFeature Nesting { get; }
         internal EnemyCrushFeature Enemies { get; }
         internal DeadHeadShrinkFeature DeadHeads { get; }

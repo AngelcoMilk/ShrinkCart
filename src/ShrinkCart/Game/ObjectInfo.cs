@@ -53,6 +53,8 @@ namespace ShrinkCart.Game
         internal readonly int TrackingId;
         // 只更新缩放功能的离车计时，与订阅、控制器归属及写入权限无关。
         internal PresenceTracker.Entry ScalePresence;
+        // 只由本次物理步内真实的车内触发置位。扫描和缩放防抖不能证明物体仍与车接触。
+        internal int TriggerCartId;
         // 按需观察独立跟踪。重用前由观察器验证条目仍归自己。
         internal PresenceTracker.Entry NotificationPresence;
         internal ObjectFacts Facts;

@@ -25,16 +25,20 @@ namespace ShrinkCart.Core
         DynamicValuables = 8,
 
         // 根销毁和贵重物启动是两条独立的可选通知路径。
-        ObjectRetirement = 9
+        ObjectRetirement = 9,
+
+        // 可选的运输保护失效时，原有的物品缩放、观测和恢复仍照常工作。
+        CargoTransport = 10
     }
 
     internal static class FeatureIds
     {
-        internal const int Count = 10;
+        internal const int Count = 11;
 
         private static readonly FeatureId[] None = new FeatureId[0];
         private static readonly FeatureId[] CoreOnly = { FeatureId.Core };
         private static readonly FeatureId[] CoreAndObservation = { FeatureId.Core, FeatureId.CartObservation };
+        private static readonly FeatureId[] ItemDependencies = { FeatureId.Core, FeatureId.CartObservation, FeatureId.ItemShrink };
 
         /// <summary>功能运行所依赖的其他功能（依赖不可用时本功能也不可用）。</summary>
         internal static FeatureId[] DependenciesOf(FeatureId feature)
@@ -46,6 +50,8 @@ namespace ShrinkCart.Core
                     return None;
                 case FeatureId.CartObservation:
                     return CoreOnly;
+                case FeatureId.CargoTransport:
+                    return ItemDependencies;
                 default:
                     return CoreAndObservation;
             }

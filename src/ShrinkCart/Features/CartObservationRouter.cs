@@ -225,7 +225,7 @@ namespace ShrinkCart.Features
             }
 
             // 等待重读不影响已有会话的离车计时。稳定路径只更新在场记录。
-            if (_items.TryMarkSeen(info, cartId) || (fromScan && _heads.TryMarkSeen(info, cartId)))
+            if (_items.TryMarkSeen(info, cartId, fromScan) || (fromScan && _heads.TryMarkSeen(info, cartId)))
             {
                 if (!fromScan) DebugCounters.TriggerFastPath++;
                 return;

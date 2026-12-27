@@ -82,6 +82,8 @@ namespace ShrinkCart.Scaling
             internal ScaleOptions Options;
             internal RestoreRetry Retry;
             internal bool RecoveryPending => Retry != null;
+            // 仅网关确认恢复成功时置位，区分离车恢复（含重试）与外部接管。
+            internal bool Restored;
 
             internal bool IsLive => Target != null && Controller != null && (Subject == null || Subject.IsLive);
 

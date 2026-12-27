@@ -32,7 +32,11 @@ namespace UnityEngine
     }
 
     internal enum FindObjectsSortMode { None }
-    internal static class Time { internal static float time; }
+    internal static class Time
+    {
+        internal static float time;
+        internal static float deltaTime = 0.02f;
+    }
 
     public class GameObject : Object
     {
@@ -81,14 +85,29 @@ namespace UnityEngine
     {
         internal bool isKinematic { get; set; }
         internal float mass { get; set; } = 4f;
+        internal bool Sleeping { get; set; }
+        internal bool IsSleeping() => Sleeping;
+        internal Vector3 position { get; set; }
+        internal Quaternion rotation { get; set; } = Quaternion.identity;
+        internal Vector3 worldCenterOfMass { get; set; }
+        internal Vector3 angularVelocity { get; set; }
+        internal int VelocityWrites { get; private set; }
+        private Vector3 _velocity;
+        internal Vector3 linearVelocity
+        {
+            get => _velocity;
+            set { _velocity = value; VelocityWrites++; }
+        }
     }
 
-    // 玩家用例只需要无旋转的购物车。
     internal struct Vector3
     {
         internal float x, y, z;
         internal Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
         internal static Vector3 up => new Vector3(0, 1, 0);
+        internal float sqrMagnitude => x * x + y * y + z * z;
+        internal static Vector3 Cross(Vector3 a, Vector3 b) =>
+            new Vector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
         public static Vector3 operator *(Vector3 a, float b) => new Vector3(a.x * b, a.y * b, a.z * b);
         public static Vector3 operator +(Vector3 a, Vector3 b) => new Vector3(a.x + b.x, a.y + b.y, a.z + b.z);
         public static Vector3 operator -(Vector3 a, Vector3 b) => a + b * -1f;
@@ -96,8 +115,16 @@ namespace UnityEngine
 
     internal struct Quaternion
     {
-        internal static Quaternion Inverse(Quaternion value) => value;
-        public static Vector3 operator *(Quaternion rotation, Vector3 position) => position;
+        private readonly Vector3 _xyz;
+        private readonly float _w;
+        internal Quaternion(float x, float y, float z, float w) { _xyz = new Vector3(x, y, z); _w = w; }
+        internal static Quaternion identity => new Quaternion(0f, 0f, 0f, 1f);
+        internal static Quaternion Inverse(Quaternion q) => new Quaternion(-q._xyz.x, -q._xyz.y, -q._xyz.z, q._w);
+        public static Vector3 operator *(Quaternion q, Vector3 v)
+        {
+            Vector3 t = Vector3.Cross(q._xyz, v) * 2f;
+            return v + t * q._w + Vector3.Cross(q._xyz, t);
+        }
     }
 
     internal static class Mathf
@@ -110,11 +137,20 @@ namespace UnityEngine
     {
         internal Vector3 localScale { get; set; } = new Vector3(1, 1, 1);
         internal Vector3 position { get; set; }
-        internal Quaternion rotation => default;
+        internal Quaternion rotation { get; set; } = Quaternion.identity;
+        internal Vector3 TransformPoint(Vector3 p) => position + TransformVector(p);
+        internal Vector3 TransformVector(Vector3 v) =>
+            rotation * new Vector3(v.x * localScale.x, v.y * localScale.y, v.z * localScale.z);
     }
 
     internal struct Bounds { internal Vector3 center { get; set; } internal Vector3 min { get; set; } }
-    internal sealed class Collider : Component { internal Bounds bounds { get; set; } }
+    internal class Collider : Component { internal Bounds bounds { get; set; } }
+    internal sealed class BoxCollider : Collider
+    {
+        internal Vector3 size { get; set; } = new Vector3(1, 1, 1);
+        internal Vector3 center { get; set; }
+        internal bool enabled { get; set; } = true;
+    }
 }
 
 public sealed class PhysGrabObject : Component
@@ -123,6 +159,26 @@ public sealed class PhysGrabObject : Component
     internal bool dead { get; set; }
     internal Rigidbody rb { get; set; }
     internal float massOriginal { get; set; } = 4f;
+    internal bool grabbed { get; set; }
+    internal bool grabbedLocal { get; set; }
+    internal List<object> playerGrabbing { get; } = new List<object>();
+    internal bool heavyBreakImpulse, mediumBreakImpulse, lightBreakImpulse;
+    internal float timerAlterIndestructible = -123f;
+    internal int ProtectionRequests { get; private set; }
+    internal void OverrideIndestructible(float time)
+    {
+        timerAlterIndestructible = time;
+        ProtectionRequests++;
+    }
+
+    // 原版先消费临时保护，再结算并清空待处理破损。
+    internal bool ConsumeTimers()
+    {
+        bool active = timerAlterIndestructible > 0f;
+        timerAlterIndestructible = active ? timerAlterIndestructible - Time.deltaTime : -123f;
+        heavyBreakImpulse = mediumBreakImpulse = lightBreakImpulse = false;
+        return active;
+    }
 }
 
 internal sealed class PhysGrabInCart : Component
